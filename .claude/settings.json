@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "*",
+        "hooks": [{ "type": "command", "command": "\"C:/Users/kyran/AppData/Local/Programs/Python/Python313/python.exe\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop_guard.py\"" },
+                  { "type": "command", "command": "\"C:/Users/kyran/AppData/Local/Programs/Python/Python313/python.exe\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/payment_guard.py\"" }] },
+      { "matcher": "mcp__.*[Cc]alendar.*",
+        "hooks": [{ "type": "command", "command": "\"C:/Users/kyran/AppData/Local/Programs/Python/Python313/python.exe\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/calendar_guard.py\"" }] },
+      { "matcher": "mcp__.*[Nn]otion.*",
+        "hooks": [{ "type": "command", "command": "\"C:/Users/kyran/AppData/Local/Programs/Python/Python313/python.exe\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/notion_guard.py\"" }] },
+      { "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "\"C:/Users/kyran/AppData/Local/Programs/Python/Python313/python.exe\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect_protocols.py\"" }] },
+      { "matcher": "Bash|PowerShell|mcp__.*device_bash|mcp__.*device_commit_files",
+        "hooks": [{ "type": "command", "command": "\"C:/Users/kyran/AppData/Local/Programs/Python/Python313/python.exe\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/shell_guard.py\"" }] }
+    ]
+  }
+}

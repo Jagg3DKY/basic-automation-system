@@ -1,0 +1,30 @@
+# CLAUDE.md: Vault
+
+*Project contract. Read after `system/CLAUDE.md`, which always applies.*
+
+## Scope
+Scope to be defined by Kyran.
+
+## What applies here (in order)
+1. `system/CLAUDE.md`: the overall contract.
+2. `system/protocols/`: how all work is done, including `agent-delegation.md` (Main, Checker, creating agents, failsafe).
+3. `system/rules/`: engineering and writing rules.
+4. `vault/protocols/`: rules specific to this project.
+5. `vault/rules/`: standing conventions specific to this project.
+
+If a project protocol or rule conflicts with a system one, the system one wins and the conflict goes to Kyran.
+
+## Agents
+No project-specific agents yet. New agents are created only through Main, with Kyran's confirmation
+(`system/protocols/agent-delegation.md`).
+
+## Structure
+| Path | Holds |
+|------|-------|
+| `CLAUDE.md` | This contract |
+| `protocols/` | Project-specific protocols (index in its README) |
+| `rules/` | Project-specific rules (index in its README) |
+
+## Working defaults
+- Dates always `YYYY-MM-DD`.
+- Record starts, finishes and decisions for this project in `system/state.md`.

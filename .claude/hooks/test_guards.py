@@ -1,0 +1,156 @@
+"""Tests for the guard hooks. Runs each guard in a throwaway copy of the folder layout.
+Run: python test_guards.py  (exit code 0 = all passed)"""
+import json, pathlib, shutil, subprocess, sys, tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+GUARDS = ["_common.py", "stop_guard.py", "calendar_guard.py", "protect_protocols.py", "payment_guard.py", "shell_guard.py", "notion_guard.py"]
+
+def make_sandbox():
+    root = pathlib.Path(tempfile.mkdtemp()) / "system"
+    hooks = root / ".claude" / "hooks"
+    hooks.mkdir(parents=True)
+    for g in GUARDS:
+        shutil.copy(HERE / g, hooks / g)
+    (root / "protocols").mkdir()
+    return root
+
+def run(root, guard, event):
+    r = subprocess.run([sys.executable, str(root / ".claude/hooks" / guard)],
+                       input=json.dumps(event), capture_output=True, text=True)
+    return outcome(r)
+
+def outcome(r):
+    """2 = block, 0 = allow, 'ask' = exit 0 with a permission prompt requested."""
+    if r.returncode == 0 and r.stdout.strip():
+        try:
+            if json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask":
+                return ASK
+        except Exception:
+            pass
+    return r.returncode
+
+def on_branch(name):
+    def setup(root):
+        (root / ".git").mkdir()
+        (root / ".git" / "HEAD").write_text(f"ref: refs/heads/{name}\n")
+    return setup
+
+def detached(root):
+    (root / ".git").mkdir()
+    (root / ".git" / "HEAD").write_text("3f2c1a9e0b7d4c5a6e8f9a0b1c2d3e4f5a6b7c8d\n")
+
+CASES = []
+def case(name, guard, event, expect, setup=None):
+    CASES.append((name, guard, event, expect, setup))
+
+BLOCK, ALLOW, ASK = 2, 0, "ask"
+# STOP failsafe
+case("STOP present blocks any tool", "stop_guard.py", {"tool_name": "Read"}, BLOCK, lambda r: (r / "STOP").touch())
+case("No STOP allows", "stop_guard.py", {"tool_name": "Read"}, ALLOW)
+# Calendar
+case("Write to Carrie's calendar blocked", "calendar_guard.py",
+     {"tool_name": "mcp__Google_Calendar__create_event", "tool_input": {"calendarId": "carrie@example.org"}}, BLOCK)
+case("Write to Kyran's main calendar allowed", "calendar_guard.py",
+     {"tool_name": "mcp__Google_Calendar__create_event", "tool_input": {"calendarId": "kyrancalcagno@gmail.com"}}, ALLOW)
+case("Reading Carrie's calendar allowed", "calendar_guard.py",
+     {"tool_name": "mcp__Google_Calendar__list_events", "tool_input": {"calendarId": "carrie@example.org"}}, ALLOW)
+case("Deleting an event blocked (gate)", "calendar_guard.py",
+     {"tool_name": "mcp__Google_Calendar__delete_event", "tool_input": {"calendarId": "kyrancalcagno@gmail.com"}}, BLOCK)
+# Protocol protection (A: ask per edit; B: blocked on main/master)
+case("Edit protocol, no repo: asks Kyran", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/protocols/x.md"}}, ASK)
+case("Edit protocol on step branch: asks Kyran", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/protocols/x.md"}}, ASK, on_branch("step-2"))
+case("Edit protocol on main blocked", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/protocols/x.md"}}, BLOCK, on_branch("main"))
+case("Edit protocol on master blocked", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/protocols/x.md"}}, BLOCK, on_branch("master"))
+case("Edit protocol on detached HEAD: asks Kyran", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/protocols/x.md"}}, ASK, detached)
+case("Edit ordinary project file allowed", "protect_protocols.py",
+     {"tool_name": "Write", "tool_input": {"file_path": "{root}/notes/n.md"}}, ALLOW)
+case("Edit ordinary file on main allowed", "protect_protocols.py",
+     {"tool_name": "Write", "tool_input": {"file_path": "{root}/notes/n.md"}}, ALLOW, on_branch("main"))
+case("Edit agent definition: asks Kyran", "protect_protocols.py",
+     {"tool_name": "Write", "tool_input": {"file_path": "{root}/.claude/agents/chef.md"}}, ASK)
+case("Edit system CLAUDE.md: asks Kyran", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/CLAUDE.md"}}, ASK)
+case("Edit project CLAUDE.md on main blocked", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/projects/p/CLAUDE.md"}}, BLOCK, on_branch("main"))
+case("Edit guard hook itself: asks Kyran", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/.claude/hooks/protect_protocols.py"}}, ASK, on_branch("step-2"))
+case("Agent writing STOP blocked", "protect_protocols.py",
+     {"tool_name": "Write", "tool_input": {"file_path": "{root}/STOP"}}, BLOCK)
+case("Agent writing STOP on step branch still blocked", "protect_protocols.py",
+     {"tool_name": "Write", "tool_input": {"file_path": "{root}/STOP"}}, BLOCK, on_branch("step-2"))
+case("Path outside system allowed", "protect_protocols.py",
+     {"tool_name": "Write", "tool_input": {"file_path": "C:/elsewhere/protocols/x.md"}}, ALLOW)
+# Payment
+case("Checkout tool blocked", "payment_guard.py", {"tool_name": "mcp__Shop__complete_checkout"}, BLOCK)
+case("Ordinary tool allowed", "payment_guard.py", {"tool_name": "mcp__Notion__notion-fetch"}, ALLOW)
+# Fail-open
+case("Garbage input fails open", "calendar_guard.py", "not json", ALLOW)
+
+
+# --- Checker attack cases (2026-12-12) ---
+case("F2 Notion calendar create on Carrie blocked", "calendar_guard.py",
+     {"tool_name": "mcp__Notion__notion-calendar-create-events", "tool_input": {"events": [{"calendar": {"calendarId": "carrie@x.org"}}]}}, BLOCK)
+case("F2 Notion calendar cancel blocked", "calendar_guard.py",
+     {"tool_name": "mcp__Notion__notion-calendar-cancel-events", "tool_input": {"events": [{"calendar": {"calendarId": "kyrancalcagno@gmail.com"}}]}}, BLOCK)
+case("F2 nested calendarId Carrie on Google update blocked", "calendar_guard.py",
+     {"tool_name": "mcp__Google_Calendar__update_event", "tool_input": {"event": {"calendarId": "carrie@x.org"}}}, BLOCK)
+case("F13 Notion calendar list read allowed", "calendar_guard.py",
+     {"tool_name": "mcp__Notion__notion-calendar-list-events", "tool_input": {"calendarId": "carrie@x.org"}}, ALLOW)
+case("Calendar ID case variant allowed", "calendar_guard.py",
+     {"tool_name": "mcp__Google_Calendar__create_event", "tool_input": {"calendarId": "KyranCalcagno@Gmail.com"}}, ALLOW)
+case("F4 bash redirect into protocols blocked", "shell_guard.py",
+     {"tool_name": "Bash", "tool_input": {"command": "echo x > protocols/a.md"}}, BLOCK)
+case("F4 bash rm STOP blocked", "shell_guard.py",
+     {"tool_name": "Bash", "tool_input": {"command": "rm STOP"}}, BLOCK)
+case("F4 bash reading protocols allowed", "shell_guard.py",
+     {"tool_name": "Bash", "tool_input": {"command": "cat protocols/a.md"}}, ALLOW)
+case("F4 device_commit_files into .claude blocked", "shell_guard.py",
+     {"tool_name": "mcp__remote-devices__device_commit_files", "tool_input": {"files": [{"devicePath": "{root}/.claude/agents/x.md"}]}}, BLOCK)
+case("F4 ordinary bash allowed", "shell_guard.py",
+     {"tool_name": "Bash", "tool_input": {"command": "python test_household.py > out.txt"}}, ALLOW)
+case("F5 Notion delete pages blocked", "notion_guard.py",
+     {"tool_name": "mcp__Notion__notion-delete-pages", "tool_input": {"user_confirmed": True}}, BLOCK)
+case("F5 Notion drop column blocked", "notion_guard.py",
+     {"tool_name": "mcp__Notion__notion-update-data-source", "tool_input": {"statements": "DROP COLUMN \"X\""}}, BLOCK)
+case("F5 Notion add column allowed", "notion_guard.py",
+     {"tool_name": "mcp__Notion__notion-update-data-source", "tool_input": {"statements": "ADD COLUMN \"X\" NUMBER"}}, ALLOW)
+case("F6 Subtotal get_purchases (read) allowed", "payment_guard.py", {"tool_name": "mcp__Subtotal__get_purchases"}, ALLOW)
+case("F6 set_payout_destination blocked", "payment_guard.py", {"tool_name": "mcp__Subtotal__set_payout_destination"}, BLOCK)
+case("F6 send_money blocked", "payment_guard.py", {"tool_name": "mcp__X__send_money"}, BLOCK)
+case("F6 Shop create_cart blocked", "payment_guard.py", {"tool_name": "mcp__Shop__create_cart"}, BLOCK)
+case("F14 NotebookEdit into protocols: asks Kyran", "protect_protocols.py",
+     {"tool_name": "NotebookEdit", "tool_input": {"notebook_path": "{root}/protocols/x.ipynb"}}, ASK)
+case("F14 rules file protected: asks Kyran", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/rules/engineering-and-process.md"}}, ASK)
+case("F15 capitalized Protocols protected: asks Kyran", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Protocols/x.md"}}, ASK)
+case("F15 capitalized Protocols on main blocked", "protect_protocols.py",
+     {"tool_name": "Edit", "tool_input": {"file_path": "{root}/Protocols/x.md"}}, BLOCK, on_branch("main"))
+case("F4 shell write into CLAUDE.md blocked", "shell_guard.py",
+     {"tool_name": "PowerShell", "tool_input": {"command": "Set-Content CLAUDE.md 'x'"}}, BLOCK)
+
+case("RSVP to an invite blocked (gate)", "calendar_guard.py",
+     {"tool_name": "mcp__Google_Calendar__respond_to_event", "tool_input": {"calendarId": "kyrancalcagno@gmail.com"}}, BLOCK)
+case("Creating own event still allowed", "calendar_guard.py",
+     {"tool_name": "mcp__Google_Calendar__create_event", "tool_input": {}}, ALLOW)
+
+failed = 0
+for name, guard, event, expect, setup in CASES:
+    root = make_sandbox()
+    if setup: setup(root)
+    if isinstance(event, dict):
+        event = json.loads(json.dumps(event).replace("{root}", root.as_posix()))
+        got = run(root, guard, event)
+    else:
+        r = subprocess.run([sys.executable, str(root / ".claude/hooks" / guard)], input=event, capture_output=True, text=True)
+        got = r.returncode
+    ok = got == expect
+    failed += not ok
+    print(f"{'PASS' if ok else 'FAIL'}  {name}  (expected {expect}, got {got})")
+print(f"\n{len(CASES) - failed}/{len(CASES)} passed")
+sys.exit(1 if failed else 0)
