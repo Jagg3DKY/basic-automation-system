@@ -4,11 +4,12 @@
 Two checks:
 - Redirects: '>' / '>>' (also 2>, &>, >|, >&file) count as a write only into a file target. The command is
   blocked when that target is a protected name, or can't be classified (a variable, glob or subshell) while
-  the command names a protected file, or is any file while the command runs in (cwd) or changes directory
-  into (cd, pushd, Set-Location, ...) a protected folder. Not writes: fd dups (2>&1), null sinks (/dev/null, $null, nul), and
+  the command names a protected file, or is any relative file while the command runs in a protected folder
+  (the hook event's cwd) or changes directory in any form (cd, pushd, Set-Location, -C, ...) and names a
+  protected file. Absolute targets that name no protected file are allowed. Not writes: fd dups (2>&1), null sinks (/dev/null, $null, nul), and
   '>' inside quotes, though quoted text is also scanned as its own command (bash -c "...", powershell -Command '...').
 - Other write-style operations (tee, sed -i, mv, cp, rm, Set-Content, Out-File, ...): heuristic, a protected
-  name anywhere in the command + the operation."""
+  name anywhere in the command + the operation, or the operation alone while the command runs in a protected folder."""
 import re
 from _common import read_event, block, allow, is_protected_path
 
@@ -21,8 +22,10 @@ UNRESOLVED = re.compile(r"[$`*?{\[]")  # variable, subshell or glob: the real ta
 MAX_DEPTH = 4
 
 PROTECTED, UNKNOWN, FILE = "protected", "unknown", "file"
-# A directory change into a protected folder makes every relative redirect after it a protected write (F-3-1)
-CHDIR = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd|chdir|sl|set-location|push-location)\s+(?:-\w+\s+)*([^\s;&|)]+)", re.I)
+# Any directory change, in any form the guard can see (F-3-1). Its target isn't parsed: a command that changes
+# directory and names a protected file treats every relative file redirect as a protected write (fail-closed).
+CHDIR = re.compile(r"(?:^|[^\w-])(?:cd|pushd|chdir|sl|set-location|push-location)(?![\w-])|(?:^|\s)(?:-C|--chdir|--directory)(?=[\s=])", re.I)
+ABSOLUTE = re.compile(r"^(?:[a-z]:[/\\]|/|~|\\\\)", re.I)
 
 
 def read_word(cmd, i):
@@ -50,6 +53,8 @@ def classify_target(word):
         return PROTECTED
     if UNRESOLVED.search(w):
         return UNKNOWN
+    if ABSOLUTE.match(w):  # absolute and names no protected file: the current directory doesn't matter (F-3-11)
+        return None
     return FILE
 
 
@@ -88,21 +93,16 @@ def redirect_targets(cmd, depth=0):
     return found
 
 
-def in_protected_dir(cmd, cwd):
-    """True if the command runs in, or changes directory into, a protected folder."""
-    if cwd and is_protected_path(cwd):
-        return True
-    return any(TARGETS.search(m.group(1)) for m in CHDIR.finditer(cmd))
-
-
 def check_command(cmd, cwd=""):
     """Reason to block, or None."""
     names_protected = bool(TARGETS.search(cmd))
+    cwd_protected = bool(cwd and is_protected_path(cwd))
+    may_be_in_protected_dir = cwd_protected or (names_protected and bool(CHDIR.search(cmd)))
     kinds = redirect_targets(cmd)
     if (PROTECTED in kinds or (UNKNOWN in kinds and names_protected)
-            or (FILE in kinds and in_protected_dir(cmd, cwd))):
+            or (FILE in kinds and may_be_in_protected_dir)):
         return "Shell command redirects output into a protected file (protocols / rules / .claude / CLAUDE.md / STOP)."
-    if names_protected and WRITES.search(cmd):
+    if (names_protected or cwd_protected) and WRITES.search(cmd):
         return "Shell command appears to modify a protected file (protocols / rules / .claude / CLAUDE.md / STOP)."
     return None
 
