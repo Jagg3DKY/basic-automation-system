@@ -166,6 +166,20 @@ case("S3 blocked: process substitution writing protocols", "shell_guard.py",
      sh("echo x | tee >(cat > protocols/a.md)"), BLOCK)
 case("S3 blocked: Out-File into CLAUDE.md", "shell_guard.py", sh("'x' | Out-File CLAUDE.md", "PowerShell"), BLOCK)
 
+# --- Step 3 fix round 1 (F-3-1): relative redirect after a directory change into a protected folder ---
+case("F-3-1 blocked: cd protocols && redirect", "shell_guard.py", sh("cd protocols && echo x > a.md"), BLOCK)
+case("F-3-1 blocked: cd .claude/agents; >>", "shell_guard.py", sh("cd .claude/agents; echo x >> builder.md"), BLOCK)
+case("F-3-1 blocked: pushd rules", "shell_guard.py", sh("pushd rules && echo x > r.md"), BLOCK)
+case("F-3-1 blocked: Set-Location protocols", "shell_guard.py",
+     sh("Set-Location protocols; 'x' > a.md", "PowerShell"), BLOCK)
+case("F-3-1 blocked: cwd already inside .claude", "shell_guard.py",
+     {"tool_name": "Bash", "cwd": "{root}/.claude/hooks", "tool_input": {"command": "echo x > a.txt"}}, BLOCK)
+case("F-3-1 allowed: cwd inside .claude, harmless 2>&1", "shell_guard.py",
+     {"tool_name": "Bash", "cwd": "{root}/.claude/hooks", "tool_input": {"command": "python test_guards.py 2>&1"}}, ALLOW)
+case("F-3-1 allowed: cd protocols, read only", "shell_guard.py", sh("cd protocols && ls 2>/dev/null"), ALLOW)
+case("F-3-1 allowed: cwd in an ordinary folder", "shell_guard.py",
+     {"tool_name": "Bash", "cwd": "{root}/notes", "tool_input": {"command": "echo x > a.txt"}}, ALLOW)
+
 case("RSVP to an invite blocked (gate)", "calendar_guard.py",
      {"tool_name": "mcp__Google_Calendar__respond_to_event", "tool_input": {"calendarId": "kyrancalcagno@gmail.com"}}, BLOCK)
 case("Creating own event still allowed", "calendar_guard.py",

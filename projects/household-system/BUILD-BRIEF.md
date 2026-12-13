@@ -1,6 +1,6 @@
 ---
 status: draft (Kyran ratifies before the Builder starts)
-updated: 2026-12-12
+updated: 2026-12-13
 assigned-to: Builder
 ---
 
