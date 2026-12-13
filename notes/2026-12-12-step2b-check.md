@@ -64,3 +64,62 @@ The new lines reuse the existing wording: rule 5, "Agents generate, Kyran conclu
 
 ## Returned to
 The maker, via the System Manager: M1, M2, L1-L3. To Kyran: M3 (push gate), L2 wording, L4.
+
+## Re-check (fix round 1, commit 333ab72)
+
+*2026-12-13, Checker. Work: `git diff 48c9d8a..333ab72`, and the whole step `3494bc5..step-2`.*
+
+**Verdict: PASS with findings.** All three medium findings are closed. Every "Done when" check passes. What is left is four low findings, and none of them blocks the merge.
+
+### Files read
+- `CLAUDE.md`; `rules/` (both files); `protocols/` (all 10 files)
+- Project files: all 7 `projects/*/CLAUDE.md`, `projects/*/rules/README.md` and `projects/*/protocols/README.md`; `projects/household-system/protocols/household-agents.md`
+- All 7 files in `.claude/agents/`
+- `state.md` (read last)
+- Sources: `notes/2026-12-12-step2b-brief.md`, this report (above)
+- Work: `git diff 48c9d8a..333ab72`, `git diff --stat 3494bc5..step-2`, commit metadata. Maker's account (read after forming my view): `notes/2026-12-12-step2b-progress.md`
+
+### Earlier findings
+| Finding | Status | Evidence |
+|---|---|---|
+| M1 | Closed | All 7 `projects/*/CLAUDE.md:9-14` are identical apart from the project name: system CLAUDE.md, then system `rules/`, system `protocols/`, project `rules/`, project `protocols/`, and `state.md` last. |
+| M2 | Closed | `checker.md:16` reads the project of the checked work. `system-manager.md:18` reads each project's `CLAUDE.md` and agent roster. This is narrower than whole folders, but it fits a role that does no domain work (see N2). |
+| M3 | Closed (decision) | The repo stays private: `state.md:29`, progress `:21`. No file change was needed. |
+| L1 | Partly closed | The stale `main.md` claims are gone, and the status (`:4`) and Kyran's confirmation of the prompt (`:12`) are now right. One claim is still wrong (N1). |
+| L2 | Closed | `builder.md:19` moves the task out of the list ("Then your task"). Kyran approved the "rule or protocol" wording (`state.md:29`). |
+| L3 | Closed | `system-manager.md:10` now matches the guard: all of `.claude/`, and STOP. The same gap remains elsewhere (N3). |
+| L4 | Closed | `state.md:29` lists the agents-row confirmation, F-2b-1, F-2b-3 and the step-2 pillar items. One item is missing (N4). |
+| L5 | Open (info) | Restarting the session is still needed. This Checker run was itself loaded with the pre-fix `checker.md`: its reading order had 4 items and no project step. |
+
+### Reading-order comparison
+- Builder, Chef, Secretary, Stock Keeper and Treasurer (lines 13-17, Secretary 18-22) are identical: CLAUDE.md → rules → protocols → household CLAUDE.md, rules and protocols → `state.md` last.
+- Checker item 4 is the checked project's files. System Manager item 4 is every project's contract and roster. Both differ from the household agents on purpose, and both still follow the decided order.
+- All 7 project contracts follow the same order. `CLAUDE.md:35` and `state.md:3` ("after rules and protocols, before the task") agree with it.
+- I found no contradiction.
+
+### Done-when (run by me)
+| Check | Result |
+|---|---|
+| `git grep -n -w Main` | Outside `notes/`, the only hit is `protocols/processing-pipeline.md:38` "Main risk", which is allowed. Inside `notes/`, the hits are in the step-2 brief, check and report, the 2b brief, and this report's table. PASS |
+| `git grep -n agent-delegation` | Hits are in `notes/` only. PASS |
+| Lowercase `-w main`, outside `notes/` | Every hit is the git branch, Kyran's main calendar or `unittest.main()`. `system-manager.md:10` "on `main`" is the branch. PASS |
+| `test_guards.py` (Python 3.13) | 47/47 passed. PASS |
+
+Safety: the fix round deletes nothing. There is no remote and nothing is pushed. The working tree is clean. All four step commits use the noreply identity.
+
+### New findings
+**N1 (low): one progress-note claim is still false.** `step2b-progress.md:41` says "Role lines in each agent file kept verbatim". The same note (`:34-38`) lists changes to those lines, in `builder.md:10` and `system-manager.md:10`, and `checker.md` changed as well. Drop the line or limit it to the agents the fix did not touch. A smaller point: `:45` should say "outside `notes/`", as `:46` does. Everything else in the note matches the commits: 70 baseline files, the noreply identity, no remote, `71fc3cd`, 47/47 and the grep results.
+
+**N2 (low): the System Manager's item 4 does not fit its "read whole folders" rule.** `system-manager.md:18` reads one file from the household `protocols/`, but `:23` says "Read whole folders". "Its agent roster" also exists only for household. The other six projects have none. Suggested wording: "4. Each project's `CLAUDE.md`, and its agent roster where it has one (today only `projects/household-system/protocols/household-agents.md`)".
+
+**N3 (low, pre-existing): the gates rule leaves out some protected files.** In all 7 agent files, rule 5 (`builder.md:26`, `system-manager.md:26` and the others) makes "changing protocols or agent definitions" a gate. The guard and `system-manager.md:10` also protect `rules/`, any `CLAUDE.md` and the hooks and settings. L3 fixed one copy of this list, not the others. In practice the guard asks Kyran on every protected edit anyway. Suggested fix: change rule 5 to "changing protected files (see the guard)", or use the `:10` list.
+
+**N4 (low): one deferred item is not in state.md.** Progress `:59` lists the "Household System Manager proposal (step-2 report)" as not done. It is missing from the NEXT list in `state.md:29`, so it could be lost. Add it to NEXT, or record that it was dropped.
+
+**Note:** `notes/2026-12-12-step2b-check.md` was first committed in `333ab72` by the maker. Git has no earlier copy to compare it with. Its content matches the findings that the fix round answered (M1–M3, L1–L5).
+
+### Writing-process scrub
+The fix round's lines reuse the wording that was already there, and none of it reads as AI-written. The project contracts still describe `protocols/` as "rules specific to this project" (`projects/*/CLAUDE.md:13`). Now that the item sits right below the project `rules/` item, it reads as a second rules item. "How this project's work is done" would match `system/protocols/`. This is cosmetic and pre-existing.
+
+### Returned to
+The maker, via the System Manager: N1, N2, N3 and the wording point. To Kyran: N4 (does the Household System Manager proposal stay open?) and L5 (restart the session).
