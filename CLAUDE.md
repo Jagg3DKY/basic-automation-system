@@ -32,7 +32,7 @@ explain the basics back.
 ## Structure
 | Path | Holds |
 |------|-------|
-| `state.md` | Current snapshot — read first to resume. Keep it small and true. |
+| `state.md` | Current snapshot — read after rules and protocols, before the task. Keep it small and true. |
 | `protocols/` | How we work. Extend it when a way-of-working proves out. |
 | `projects/` | Actual work, one folder each. |
 | `notes/` | Capture + thinking, dated `YYYY-MM-DD`. |

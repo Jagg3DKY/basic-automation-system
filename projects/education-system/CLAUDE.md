@@ -7,16 +7,16 @@ The schooling / learning system. Scope to be defined by Kyran.
 
 ## What applies here (in order)
 1. `system/CLAUDE.md`: the overall contract.
-2. `system/protocols/`: how all work is done, including `agent-delegation.md` (Main, Checker, creating agents, failsafe).
-3. `system/rules/`: engineering and writing rules.
-4. `education-system/protocols/`: rules specific to this project.
-5. `education-system/rules/`: standing conventions specific to this project.
+2. `system/rules/`: engineering and writing rules.
+3. `system/protocols/`: how all work is done.
+4. `education-system/rules/`: standing conventions specific to this project.
+5. `education-system/protocols/`: how work is done in this project.
+6. `system/state.md`, last: it holds the newest decisions. Where it disagrees with a rule or protocol, flag the conflict to Kyran.
 
 If a project protocol or rule conflicts with a system one, the system one wins and the conflict goes to Kyran.
 
 ## Agents
-No project-specific agents yet. New agents are created only through Main, with Kyran's confirmation
-(`system/protocols/agent-delegation.md`).
+No project-specific agents yet. New agents are created only through the System Manager, with Kyran's confirmation.
 
 ## Structure
 | Path | Holds |
