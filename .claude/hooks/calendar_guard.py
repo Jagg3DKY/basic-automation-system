@@ -26,7 +26,7 @@ try:
     if any(w in tail for w in DELETE_WORDS):
         block("Deleting or cancelling calendar events is a gate: ask Kyran first.")
     if any(w in tail for w in RSVP_WORDS):
-        block("RSVPs and changes to invites are a gate: the Secretary asks Kyran through Main first.")
+        block("RSVPs and changes to invites are a gate: the Secretary asks Kyran through the System Manager first.")
     if any(w in tail for w in READ_WORDS):
         allow()
     if "notion" in ev.get("tool_name", "").lower():

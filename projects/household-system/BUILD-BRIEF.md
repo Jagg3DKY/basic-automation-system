@@ -23,7 +23,7 @@ check passes and a Checker has verified it.
 | 1 | Data model in Python (Room, Item, Food, StorageSystem, Recipe) | ✅ Done 2026-12-12: 7 tests pass |
 | 2 | Mirror the model in Notion (Rooms, Items, Recipe Book databases; type field for subclasses) | Every class/field exists in Notion; a sample row round-trips |
 | 3 | GitHub repo for protocols, briefs and the code | Private repo exists; history visible; Kyran can roll back a file |
-| 4 | Agent definitions (Chef, Stock Keeper, Treasurer, Secretary; Main + Checker as system agents) **+ guard hooks**: STOP failsafe · calendar guard (writes only to Kyran's main + Birthdays calendars) · protocol/agent-definition protection · payment-tool deny list. All fail-open, tightly scoped (`hooks-as-lever.md`) | Kyran ratified; each guard tested twice: blocks an action it should block, allows one it should allow |
+| 4 | Agent definitions (Chef, Stock Keeper, Treasurer, Secretary; System Manager + Checker as system agents) **+ guard hooks**: STOP failsafe · calendar guard (writes only to Kyran's main + Birthdays calendars) · protocol/agent-definition protection · payment-tool deny list. All fail-open, tightly scoped (`hooks-as-lever.md`) | Kyran ratified; each guard tested twice: blocks an action it should block, allows one it should allow |
 | 5 | Morning run as a scheduled task | Runs once end to end; briefing lands in Notion; problems reach Kyran's phone |
 | 6 | Checker pass over phases 2–5 | Audit report with no open high-severity findings |
 
@@ -33,7 +33,7 @@ Order: build one agent end to end (Chef) before the others.
 A phase is not done until its check passes **and** the Checker verifies it.
 - If the Checker finds a problem, the Builder fixes it and re-runs the check, **at most 2 attempts.**
 - Still failing after 2 attempts, or the fix would touch a gate → the Builder **stops**, writes what
-  failed and what it tried, and Main reports it to Kyran. No later phase starts until it's resolved.
+  failed and what it tried, and the System Manager reports it to Kyran. No later phase starts until it's resolved.
 - A guard hook that fails its test is never switched on.
 
 ## Gates (stop and ask Kyran)

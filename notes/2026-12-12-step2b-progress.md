@@ -1,7 +1,7 @@
 ---
 date: 2026-12-12
 step: 2b
-status: paused at Step 1 gate (awaiting Kyran: did the approval prompt appear?)
+status: steps 1–3 done on `step-2`; waiting on Kyran to delete main.md, then Checker; push on Kyran's go
 ---
 
 # Step 2b progress
@@ -25,5 +25,41 @@ status: paused at Step 1 gate (awaiting Kyran: did the approval prompt appear?)
   allow. Not a live-path issue (Claude Code feeds stdin directly), but manual probes must use subprocess
   (scratch probe) or test_guards.py.
 
-## Next (after gate)
-git init → baseline commit on `main` → branch `step-2` → Steps 2–3 on `step-2` → push only on Kyran's go.
+## Step 1 result
+Kyran confirmed the approval prompt appeared (2026-12-13). Gate PASSED.
+
+## Git
+- Repo initialised; baseline `3494bc5` on `main` (70 files, `.gitignore` added: pycache, .env, *.local.json, STOP).
+- Repo-local identity: `Jagg3DKY <Jagg3DKY@users.noreply.github.com>` (keeps Kyran's email out of public
+  history; vetoable before push). No remote, nothing pushed.
+- Deviations from `rules/engineering-and-process.md` § Git in the baseline: message not `type: description`,
+  staged with `git add -A`. Step-2 commit follows the rule.
+
+## Steps 2–3 (on `step-2`)
+- `system-manager.md` written from the step-2 report base: no "via" in rule 5, APPROVED.txt line replaced by
+  the guard, creation process kept inline (propose → confirm → write → Checker reviews).
+- All agents: one reading order, `CLAUDE.md` → `rules/` → `protocols/` → (project `CLAUDE.md`, `rules/`,
+  `protocols/`) → `state.md` last; Builder then reads `BUILD-BRIEF.md` as its task. Kyran's call (2026-12-13):
+  state last because it holds the newest decisions; a state/protocol conflict is flagged to Kyran.
+- Writing rules applied: role lines kept verbatim; only orchestrator name, reading order and rule 2 changed;
+  "System Manager" used consistently (no synonyms).
+- Builder: naming rule added (worded without the old name so the done-when grep stays clean).
+- Project CLAUDE.md ×7, household-agents.md, household README, BUILD-BRIEF, phase-4 note, calendar_guard
+  message, CLAUDE.md + state.md header aligned to the new reading order.
+- **Open: `.claude/agents/main.md` still exists.** Deleting is a gate and shell deletes of protected paths
+  are blocked by design: Kyran removes it by hand (`! git rm .claude/agents/main.md`).
+
+## Checks
+- `test_guards.py` 47/47 PASS after the calendar_guard edit.
+- `\bMain\b` grep: only `main.md` (pending deletion) and "Main risk" in processing-pipeline.md (allowed).
+- `agent-delegation` grep: only `main.md` (pending deletion) and `notes/`.
+- Lowercase `main`: only the git branch, Kyran's main calendar, `unittest.main()`.
+
+## Not done (out of 2b scope, noted)
+- Household System Manager proposal from the step-2 report: not created.
+- F-2b-1 shell_guard fix: proposed only.
+- Push: waits for Kyran's go. Checker review: after main.md is removed.
+- F-2b-3 (role gap): system-level builds have no owning agent. `builder.md` scopes the Builder to
+  `projects/household-system/`; the System Manager does no domain work. This session acted as maker for 2b
+  (Kyran agreed 2026-12-13). Next step: promote the Builder to a system agent (household = one of its
+  projects), as the step-2 report proposed. Agent-definition change: through the guard.
