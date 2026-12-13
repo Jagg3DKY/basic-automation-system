@@ -159,7 +159,7 @@ case("S3 blocked: redirect after a harmless 2>&1", "shell_guard.py", sh("echo x 
 case("S3 blocked: redirect inside bash -c", "shell_guard.py", sh("bash -c \"echo x > protocols/a.md\""), BLOCK)
 case("S3 blocked: redirect inside powershell -Command", "shell_guard.py",
      sh("powershell -Command 'echo x > .claude/settings.json'"), BLOCK)
-case("S3 blocked: Windows path target", "shell_guard.py", sh("echo x > C:\\Users\\k\\system\\rules\\r.md", "PowerShell"), BLOCK)
+case("S3 blocked: Windows path target", "shell_guard.py", sh("echo x > {rootwin}\\rules\\r.md", "PowerShell"), BLOCK)
 case("S3 blocked (fail-closed): variable target with a protected name", "shell_guard.py",
      sh("f=protocols/a.md; echo x > $f"), BLOCK)
 case("S3 blocked: process substitution writing protocols", "shell_guard.py",
@@ -186,7 +186,8 @@ case("F-3-1 blocked: cd inside bash -c (double quotes)", "shell_guard.py", sh('b
 case("F-3-1 blocked: cd inside sh -c, >>", "shell_guard.py", sh("sh -c 'cd .claude && echo x >> settings.json'"), BLOCK)
 case("F-3-1 blocked: cd --", "shell_guard.py", sh("cd -- protocols && echo x > a.md"), BLOCK)
 case("F-3-1 blocked: env -C", "shell_guard.py", sh("env -C protocols sh -c 'echo x > a.md'"), BLOCK)
-case("F-3-1 blocked: cd $(...)", "shell_guard.py", sh("cd $(echo protocols) && echo x > a.md"), BLOCK)
+case("F-3-1 now allowed: cd $(...) is unresolvable (F-3-5); the effect check undoes the write", "shell_guard.py",
+     sh("cd $(echo protocols) && echo x > a.md"), ALLOW)
 case("F-3-1 blocked: cd $d", "shell_guard.py", sh("d=protocols; cd $d && echo x > a.md"), BLOCK)
 case("F-3-10 blocked: cwd inside .claude, rm", "shell_guard.py",
      {"tool_name": "Bash", "cwd": "{root}/.claude/hooks", "tool_input": {"command": "rm a.py"}}, BLOCK)
@@ -199,7 +200,82 @@ case("F-3-11 allowed: cd .claude/hooks, output to /tmp", "shell_guard.py",
 case("F-3-11 allowed: cwd inside .claude, output to a Windows absolute path", "shell_guard.py",
      {"tool_name": "PowerShell", "cwd": "{root}/.claude/hooks", "tool_input": {"command": "python test_guards.py > C:\\Temp\\log.txt"}}, ALLOW)
 case("F-3-11 blocked: cd into protocols, absolute target inside protocols", "shell_guard.py",
-     sh("cd protocols && echo x > /c/Users/k/system/protocols/a.md"), BLOCK)
+     sh("cd protocols && echo x > {rootgitbash}/protocols/a.md"), BLOCK)
+
+# --- Step 4b: resolve before deciding; allow when unsure (F-3-3, F-3-4, F-3-5, F-3-13) ---
+def at(cwd, cmd, tool="Bash"):
+    return {"tool_name": tool, "cwd": cwd, "tool_input": {"command": cmd}}
+case("4b blocked: escaped name CLAUDE\\.md", "shell_guard.py", sh("echo x > CLAUDE\\.md"), BLOCK)
+case("4b blocked: escaped pro\\tocols", "shell_guard.py", sh("echo x > pro\\tocols/a.md"), BLOCK)
+case("4b blocked: ANSI-C $'\\x70rotocols'", "shell_guard.py", sh("echo x > $'\\x70rotocols/a.md'"), BLOCK)
+case("4b blocked: PowerShell backtick ru`les", "shell_guard.py", sh("'x' > ru`les/r.md", "PowerShell"), BLOCK)
+case("4b blocked: quote concatenation proto\"cols\"", "shell_guard.py", sh('echo x > proto"cols"/a.md'), BLOCK)
+case("4b blocked: PowerShell string concatenation in a variable", "shell_guard.py",
+     sh("$p = 'proto' + 'cols/a.md'; 'x' > $p", "PowerShell"), BLOCK)
+case("4b blocked: Join-Path + Set-Location", "shell_guard.py",
+     sh("$p = Join-Path . 'protocols'; Set-Location $p; 'x' > a.md", "PowerShell"), BLOCK)
+case("4b blocked: glob cd proto*", "shell_guard.py", sh("cd proto* && echo x > a.md"), BLOCK)
+case("4b blocked: cd 'proto'cols", "shell_guard.py", sh("cd 'proto'cols && echo x > a.md"), BLOCK)
+case("4b blocked: subshell (cd protocols; ...)", "shell_guard.py", sh("(cd protocols; echo x > a.md)"), BLOCK)
+case("4b blocked: cd ../protocols from notes", "shell_guard.py", at("{root}/notes", "cd ../protocols && echo x > a.md"), BLOCK)
+case("4b blocked: ../rules target from notes", "shell_guard.py", at("{root}/notes", "echo x > ../rules/r.md"), BLOCK)
+case("4b blocked: <> read-write redirect", "shell_guard.py", sh("exec 3<>protocols/a.md"), BLOCK)
+case("4b blocked: *> into CLAUDE.md", "shell_guard.py", sh("'x' *> CLAUDE.md", "PowerShell"), BLOCK)
+case("4b blocked: -EncodedCommand", "shell_guard.py",
+     sh("powershell -EncodedCommand " + __import__("base64").b64encode("'x' > protocols/a.md".encode("utf-16-le")).decode(),
+        "PowerShell"), BLOCK)
+case("4b blocked: cmd /c", "shell_guard.py", sh("cmd /c \"echo x > rules\\r.md\"", "PowerShell"), BLOCK)
+case("4b blocked: python open(..., 'w')", "shell_guard.py",
+     sh("python -c \"open('protocols/a.md','w').write('x')\""), BLOCK)
+case("4b blocked: cwd .claude, cp into it", "shell_guard.py", at("{root}/.claude", "cp /tmp/x settings.json"), BLOCK)
+case("4b blocked: cwd protocols, sed -i", "shell_guard.py", at("{root}/protocols", "sed -i s/a/b/ a.md"), BLOCK)
+case("4b blocked: Copy-Item -Destination", "shell_guard.py",
+     sh("Copy-Item x.md -Destination .claude/agents/y.md", "PowerShell"), BLOCK)
+case("4b blocked: mv out of protocols (source removed)", "shell_guard.py", sh("mv protocols/a.md /tmp/a.md"), BLOCK)
+case("4b allowed: cp out of protocols (read only)", "shell_guard.py", sh("cp protocols/a.md /tmp/a.md"), ALLOW)
+case("4b allowed: cwd protocols, cp to /tmp", "shell_guard.py", at("{root}/protocols", "cp a.md /tmp/a.md"), ALLOW)
+case("4b allowed: cwd protocols, rm in /tmp", "shell_guard.py", at("{root}/protocols", "rm /tmp/scratch.txt"), ALLOW)
+case("4b allowed: cwd protocols, tee /dev/null", "shell_guard.py", at("{root}/protocols", "ls | tee /dev/null"), ALLOW)
+case("4b allowed: git -C .claude log > log.txt", "shell_guard.py", sh("git -C .claude log > log.txt"), ALLOW)
+case("4b allowed: cd protocols && cd .. && write notes", "shell_guard.py", sh("cd protocols && cd .. && echo x > notes/a.md"), ALLOW)
+case("4b allowed: cd rules-archive", "shell_guard.py", sh("cd rules-archive && echo x > a.md"), ALLOW)
+case("4b allowed: quoted > in awk with a protected file", "shell_guard.py", sh("awk '$3 > $2' protocols/a.md"), ALLOW)
+case("4b allowed: grep pattern with > protocols", "shell_guard.py", sh("grep '> protocols' notes/a.md"), ALLOW)
+case("4b allowed: commit message naming rules and a write word", "shell_guard.py",
+     sh('git commit -m "rm old rules" -- notes/a.md'), ALLOW)
+case("4b allowed: output to $env:TEMP after reading rules", "shell_guard.py",
+     sh("Get-Content rules/r.md > $env:TEMP\\r.txt", "PowerShell"), ALLOW)
+case("4b allowed: cwd .claude/hooks, git diff to /tmp", "shell_guard.py", at("{root}/.claude/hooks", "git diff main -- . > /tmp/d.txt"), ALLOW)
+case("4b allowed: unknown variable target (effect check covers it)", "shell_guard.py", sh("echo x > $TARGET"), ALLOW)
+# every remaining F-3-4 / F-3-13 false positive, verbatim from notes/2026-12-13-step3-check.md
+case("F-3-4a allowed: > \"$TMP/x.py\" while naming a protected file", "shell_guard.py",
+     sh('cat .claude/hooks/shell_guard.py > "$TMP/x.py"'), ALLOW)
+case("F-3-4a allowed: > $env:TEMP\\x.txt while naming a protected file", "shell_guard.py",
+     sh("Get-Content CLAUDE.md > $env:TEMP\\x.txt", "PowerShell"), ALLOW)
+case("F-3-4b allowed: grep -E \"x>[a-z]\" rules/x.md", "shell_guard.py", sh('grep -E "x>[a-z]" rules/x.md'), ALLOW)
+case("F-3-4b allowed: commit message containing > protocols", "shell_guard.py",
+     sh('git commit -m "move notes > protocols later" -- notes/a.md'), ALLOW)
+case("F-3-4c allowed: notes/stop-list.md as a target", "shell_guard.py", sh("echo x > notes/stop-list.md"), ALLOW)
+case("F-3-4c allowed: Select-String -Pattern Remove-Item in rules", "shell_guard.py",
+     sh('Select-String -Path rules/r.md -Pattern "Remove-Item"', "PowerShell"), ALLOW)
+case("F-3-4c allowed: says rules, then rm -f /tmp/x", "shell_guard.py", sh("cat rules/r.md; rm -f /tmp/x"), ALLOW)
+case("F-3-4d allowed: 2>&1 | tee out.log", "shell_guard.py", sh("python test_guards.py 2>&1 | tee out.log"), ALLOW)
+case("F-3-4d allowed: grep \"rm -rf\" protocols/", "shell_guard.py", sh('grep -r "rm -rf" protocols/'), ALLOW)
+case("F-3-4d allowed: protected name in a comment", "shell_guard.py", sh("cp notes/a.md notes/b.md # see protocols/"), ALLOW)
+case("F-3-4d allowed: PowerShell comment naming a protected file", "shell_guard.py",
+     sh("Copy-Item notes/a.md notes/b.md  # then .claude/settings.json", "PowerShell"), ALLOW)
+case("F-3-13 allowed: cd inside a quoted string", "shell_guard.py", sh('echo "C:\\\\cd\\\\x" protocols > out.txt'), ALLOW)
+case("4b blocked: pathlib Path('CLAUDE.md').write_bytes", "shell_guard.py",
+     sh("python -c \"import pathlib; pathlib.Path('CLAUDE.md').write_bytes(b'')\""), BLOCK)
+case("4b blocked: open(path, mode='a')", "shell_guard.py",
+     sh("python -c \"open('rules/r.md', encoding='utf-8', mode='a').write('x')\""), BLOCK)
+case("4b allowed: inline code reads a protected file, writes elsewhere", "shell_guard.py",
+     sh("python - <<'EOF'\nimport json\ns = json.load(open('{root}/.claude/settings.json'))\n"
+        "open('/tmp/out.json', 'w').write(json.dumps(s))\nEOF"), ALLOW)
+case("4b allowed: inline code names .claude/settings.json and writes notes/", "shell_guard.py",
+     sh("python -c \"t = open('.claude/settings.json').read(); open('notes/a.md', 'w').write(t)\""), ALLOW)
+case("4b blocked: a # inside a word is not a comment", "shell_guard.py", sh("echo x > protocols/a#b.md"), BLOCK)
+case("4b blocked: write before a comment", "shell_guard.py", sh("echo x > rules/r.md # harmless"), BLOCK)
 
 case("RSVP to an invite blocked (gate)", "calendar_guard.py",
      {"tool_name": "mcp__Google_Calendar__respond_to_event", "tool_input": {"calendarId": "kyrancalcagno@gmail.com"}}, BLOCK)
@@ -211,7 +287,9 @@ for name, guard, event, expect, setup in CASES:
     root = make_sandbox()
     if setup: setup(root)
     if isinstance(event, dict):
-        event = json.loads(json.dumps(event).replace("{root}", root.as_posix()))
+        text = json.dumps(event).replace("{rootwin}", str(root).replace("\\", "\\\\"))
+        text = text.replace("{rootgitbash}", "/" + root.as_posix()[0].lower() + root.as_posix()[2:])
+        event = json.loads(text.replace("{root}", root.as_posix()))
         got = run(root, guard, event)
     else:
         r = subprocess.run([sys.executable, str(root / ".claude/hooks" / guard)], input=event, capture_output=True, text=True)
