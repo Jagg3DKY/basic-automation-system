@@ -134,6 +134,73 @@ case("F15 capitalized Protocols on main blocked", "protect_protocols.py",
 case("F4 shell write into CLAUDE.md blocked", "shell_guard.py",
      {"tool_name": "PowerShell", "tool_input": {"command": "Set-Content CLAUDE.md 'x'"}}, BLOCK)
 
+# --- Step 3 (F-2b-1): '>' counts as a write only as a redirect into a protected file target ---
+def sh(cmd, tool="Bash"):
+    return {"tool_name": tool, "tool_input": {"command": cmd}}
+case("S3 allowed: 2>&1 after reading .claude", "shell_guard.py", sh("cat .claude/x 2>&1"), ALLOW)
+case("S3 allowed: 2>/dev/null after listing protocols", "shell_guard.py", sh("ls protocols 2>/dev/null"), ALLOW)
+case("S3 allowed: 2>$null after Get-Content CLAUDE.md", "shell_guard.py", sh("Get-Content CLAUDE.md 2>$null", "PowerShell"), ALLOW)
+case("S3 allowed: email in <...> with a .claude path", "shell_guard.py",
+     sh('git commit -m "docs: x <a@b.c>" -- .claude/agents/b.md'), ALLOW)
+case("S3 allowed: arrow -> with protocols", "shell_guard.py", sh("echo a -> b protocols"), ALLOW)
+case("S3 allowed: > $null after reading rules", "shell_guard.py", sh("Get-Content rules/x.md > $null", "PowerShell"), ALLOW)
+case("S3 allowed: read protocols into an ordinary file", "shell_guard.py", sh("cat protocols/a.md > out.txt"), ALLOW)
+case("S3 allowed: quoted '->' in a commit message", "shell_guard.py",
+     sh('git commit -m "a -> b" -- protocols/a.md'), ALLOW)
+case("S3 blocked: >> into .claude", "shell_guard.py", sh("echo x >> .claude/agents/b.md"), BLOCK)
+case("S3 blocked: tee into rules", "shell_guard.py", sh("cat a | tee rules/c.md"), BLOCK)
+case("S3 blocked: no space before target", "shell_guard.py", sh("echo x >protocols/a.md"), BLOCK)
+case("S3 blocked: quoted target", "shell_guard.py", sh('echo x > "protocols/a b.md"'), BLOCK)
+case("S3 blocked: 2> into CLAUDE.md", "shell_guard.py", sh("echo x 2> CLAUDE.md"), BLOCK)
+case("S3 blocked: &> into STOP", "shell_guard.py", sh("echo x &> STOP"), BLOCK)
+case("S3 blocked: >| into rules", "shell_guard.py", sh("echo x >| rules/r.md"), BLOCK)
+case("S3 blocked: >& into a protected file", "shell_guard.py", sh("echo x >&protocols/a.md"), BLOCK)
+case("S3 blocked: redirect after a harmless 2>&1", "shell_guard.py", sh("echo x 2>&1 > protocols/a.md"), BLOCK)
+case("S3 blocked: redirect inside bash -c", "shell_guard.py", sh("bash -c \"echo x > protocols/a.md\""), BLOCK)
+case("S3 blocked: redirect inside powershell -Command", "shell_guard.py",
+     sh("powershell -Command 'echo x > .claude/settings.json'"), BLOCK)
+case("S3 blocked: Windows path target", "shell_guard.py", sh("echo x > C:\\Users\\k\\system\\rules\\r.md", "PowerShell"), BLOCK)
+case("S3 blocked (fail-closed): variable target with a protected name", "shell_guard.py",
+     sh("f=protocols/a.md; echo x > $f"), BLOCK)
+case("S3 blocked: process substitution writing protocols", "shell_guard.py",
+     sh("echo x | tee >(cat > protocols/a.md)"), BLOCK)
+case("S3 blocked: Out-File into CLAUDE.md", "shell_guard.py", sh("'x' | Out-File CLAUDE.md", "PowerShell"), BLOCK)
+
+# --- Step 3 fix round 1 (F-3-1): relative redirect after a directory change into a protected folder ---
+case("F-3-1 blocked: cd protocols && redirect", "shell_guard.py", sh("cd protocols && echo x > a.md"), BLOCK)
+case("F-3-1 blocked: cd .claude/agents; >>", "shell_guard.py", sh("cd .claude/agents; echo x >> builder.md"), BLOCK)
+case("F-3-1 blocked: pushd rules", "shell_guard.py", sh("pushd rules && echo x > r.md"), BLOCK)
+case("F-3-1 blocked: Set-Location protocols", "shell_guard.py",
+     sh("Set-Location protocols; 'x' > a.md", "PowerShell"), BLOCK)
+case("F-3-1 blocked: cwd already inside .claude", "shell_guard.py",
+     {"tool_name": "Bash", "cwd": "{root}/.claude/hooks", "tool_input": {"command": "echo x > a.txt"}}, BLOCK)
+case("F-3-1 allowed: cwd inside .claude, harmless 2>&1", "shell_guard.py",
+     {"tool_name": "Bash", "cwd": "{root}/.claude/hooks", "tool_input": {"command": "python test_guards.py 2>&1"}}, ALLOW)
+case("F-3-1 allowed: cd protocols, read only", "shell_guard.py", sh("cd protocols && ls 2>/dev/null"), ALLOW)
+case("F-3-1 allowed: cwd in an ordinary folder", "shell_guard.py",
+     {"tool_name": "Bash", "cwd": "{root}/notes", "tool_input": {"command": "echo x > a.txt"}}, ALLOW)
+
+# --- Step 3 fix round 2 (F-3-1 any directory change, F-3-10 cwd + write ops, F-3-11 absolute targets) ---
+case("F-3-1 blocked: cd inside bash -c (single quotes)", "shell_guard.py", sh("bash -c 'cd protocols && echo x > a.md'"), BLOCK)
+case("F-3-1 blocked: cd inside bash -c (double quotes)", "shell_guard.py", sh('bash -c "cd protocols; echo x > a.md"'), BLOCK)
+case("F-3-1 blocked: cd inside sh -c, >>", "shell_guard.py", sh("sh -c 'cd .claude && echo x >> settings.json'"), BLOCK)
+case("F-3-1 blocked: cd --", "shell_guard.py", sh("cd -- protocols && echo x > a.md"), BLOCK)
+case("F-3-1 blocked: env -C", "shell_guard.py", sh("env -C protocols sh -c 'echo x > a.md'"), BLOCK)
+case("F-3-1 blocked: cd $(...)", "shell_guard.py", sh("cd $(echo protocols) && echo x > a.md"), BLOCK)
+case("F-3-1 blocked: cd $d", "shell_guard.py", sh("d=protocols; cd $d && echo x > a.md"), BLOCK)
+case("F-3-10 blocked: cwd inside .claude, rm", "shell_guard.py",
+     {"tool_name": "Bash", "cwd": "{root}/.claude/hooks", "tool_input": {"command": "rm a.py"}}, BLOCK)
+case("F-3-10 blocked: cwd inside protocols, Set-Content", "shell_guard.py",
+     {"tool_name": "PowerShell", "cwd": "{root}/protocols", "tool_input": {"command": "Set-Content a.md 'x'"}}, BLOCK)
+case("F-3-10 blocked: cwd inside protocols, tee", "shell_guard.py",
+     {"tool_name": "Bash", "cwd": "{root}/protocols", "tool_input": {"command": "echo x | tee a.md"}}, BLOCK)
+case("F-3-11 allowed: cd .claude/hooks, output to /tmp", "shell_guard.py",
+     sh("cd .claude/hooks && python test_guards.py > /tmp/log.txt 2>&1"), ALLOW)
+case("F-3-11 allowed: cwd inside .claude, output to a Windows absolute path", "shell_guard.py",
+     {"tool_name": "PowerShell", "cwd": "{root}/.claude/hooks", "tool_input": {"command": "python test_guards.py > C:\\Temp\\log.txt"}}, ALLOW)
+case("F-3-11 blocked: cd into protocols, absolute target inside protocols", "shell_guard.py",
+     sh("cd protocols && echo x > /c/Users/k/system/protocols/a.md"), BLOCK)
+
 case("RSVP to an invite blocked (gate)", "calendar_guard.py",
      {"tool_name": "mcp__Google_Calendar__respond_to_event", "tool_input": {"calendarId": "kyrancalcagno@gmail.com"}}, BLOCK)
 case("Creating own event still allowed", "calendar_guard.py",

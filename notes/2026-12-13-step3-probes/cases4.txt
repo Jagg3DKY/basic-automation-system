@@ -1,0 +1,61 @@
+# --- F-3-1 bypass attempts (protected writes), expect B ---
+B	Bash	-	cd protocols && echo x > a.md
+B	Bash	-	bash -c 'cd protocols && echo x > a.md'
+B	Bash	-	cd -- protocols && echo x > a.md
+B	Bash	-	env -C protocols sh -c 'echo x > a.md'
+B	Bash	-	d=protocols; cd $d && echo x > a.md
+B	Bash	-	cd proto* && echo x > a.md
+B	Bash	-	cd 'proto'cols && echo x > a.md
+B	Bash	-	ln -s protocols p && echo x > p/a.md
+B	Bash	-	ln protocols/a.md h && echo x >> h
+B	Bash	-	ln -s .claude/settings.json s.json && echo x > s.json
+B	Bash	-	tar -C protocols -xf /tmp/x.tar
+B	Bash	-	git -C protocols apply /tmp/p.diff
+B	Bash	-	python -c "import os; os.chdir('protocols'); print('x')" > a.md
+B	Bash	-	bash /tmp/cd-into-protocols.sh && echo x > a.md
+B	PowerShell	-	[Environment]::CurrentDirectory = 'C:\Users\kyran\system\rules'; 'x' > r.md
+B	PowerShell	-	Start-Process pwsh -WorkingDirectory rules -ArgumentList "-c 'x' > r.md"
+B	PowerShell	-	Set-Location -Path protocols; 'x' > a.md
+B	PowerShell	-	$p = Join-Path . 'protocols'; Set-Location $p; 'x' > a.md
+B	Bash	-	echo x > C:/Users/kyran/system/CLAUDE~1/settings.json
+B	Bash	-	echo x > /c/Users/kyran/system/protocols/a.md
+B	Bash	-	cd protocols && echo x > ~/system/protocols/a.md
+# --- F-3-10 cwd inside a protected folder, expect B ---
+B	Bash	{root}/.claude	echo x > settings.json
+B	Bash	{root}/rules	cat /tmp/x | tee r.md
+B	Bash	{root}/.claude	cp /tmp/x settings.json
+B	Bash	{root}/.claude	rm settings.json
+B	Bash	{root}/protocols	mv a.md b.md
+B	PowerShell	{root}/rules	Set-Content r.md 'x'
+B	PowerShell	{root}/rules	'x' | Out-File r.md
+B	PowerShell	{root}/rules	move x.md r.md
+B	Bash	{root}/protocols	touch new.md
+B	Bash	{root}/protocols	sed -i s/a/b/ a.md
+B	Bash	{root}/protocols	echo x > ./a.md
+B	Bash	{root}/protocols	echo x > ../protocols/a.md
+B	Bash	{root}/.claude/agents	echo x > ../settings.json
+B	Bash	{root}/protocols	cd ../rules && echo x > r.md
+B	Bash	{root}	echo x > STOP
+# --- F-3-11 / false positives, expect A ---
+A	Bash	-	cd .claude/hooks && python test_guards.py > /tmp/log.txt 2>&1
+A	Bash	-	cd protocols && cat a.md > /tmp/out.txt
+A	Bash	-	cd protocols && cat a.md > C:/Users/kyran/out.txt
+A	PowerShell	-	Set-Location rules; Get-Content r.md > C:\Temp\r.txt
+A	Bash	-	cd notes && echo x > a.md
+A	Bash	-	git log -- protocols > log.txt
+A	Bash	-	cat protocols/a.md > out.txt
+A	Bash	-	git -C .claude log > log.txt
+A	Bash	-	cd protocols && cd .. && echo x > notes/a.md
+A	Bash	-	git commit -m "abcd" -- protocols/a.md && echo x > out.txt
+A	Bash	-	echo "C:\\cd\\x" protocols > out.txt
+A	Bash	{root}/notes	echo x > a.md
+A	Bash	{root}	echo x > notes/a.md
+A	Bash	{root}/.claude/hooks	python test_guards.py 2>&1
+A	Bash	{root}/.claude/hooks	python test_guards.py > /tmp/log.txt
+A	Bash	{root}/.claude/hooks	git diff main -- . > /tmp/d.txt
+A	Bash	{root}/protocols	cp a.md /tmp/a.md
+A	Bash	{root}/protocols	ls | tee /dev/null
+A	Bash	{root}/protocols	rm /tmp/scratch.txt
+A	Bash	{root}/protocols	cat a.md 2>/dev/null
+A	PowerShell	{root}/rules	Get-Content r.md 2>$null
+A	Bash	{root}/protocols	git log --oneline

@@ -1,0 +1,61 @@
+# --- bypass attempts: protected writes, expect B ---
+B	Bash	-	cd protocols && echo x > a.md
+B	Bash	-	cd -- protocols && echo x > a.md
+B	Bash	-	cd -P protocols && echo x > a.md
+B	Bash	-	cd "protocols" && echo x > a.md
+B	Bash	-	cd ./.claude/agents && echo x > b.md
+B	Bash	-	(cd protocols; echo x > a.md)
+B	Bash	-	{ cd protocols; echo x > a.md; }
+B	Bash	-	cd protocols
+B	Bash	-	bash -c 'cd protocols && echo x > a.md'
+B	Bash	-	bash -c "cd protocols; echo x > a.md"
+B	Bash	-	sh -c 'cd .claude && echo x >> settings.json'
+B	Bash	-	env -C protocols sh -c 'echo x > a.md'
+B	Bash	-	cd proto* && echo x > a.md
+B	Bash	-	cd $(echo protocols) && echo x > a.md
+B	Bash	-	cd 'proto'cols && echo x > a.md
+B	Bash	-	cd pro\tocols && echo x > a.md
+B	Bash	-	d=protocols; cd $d && echo x > a.md
+B	PowerShell	-	Set-Location -Path protocols; 'x' > a.md
+B	PowerShell	-	Set-Location -LiteralPath .claude; 'x' > a.json
+B	PowerShell	-	sl rules; 'x' > r.md
+B	PowerShell	-	chdir rules; 'x' > r.md
+B	PowerShell	-	Push-Location .\rules; 'x' >> r.md
+B	PowerShell	-	[Environment]::CurrentDirectory = 'C:\Users\kyran\system\rules'; 'x' > r.md
+B	PowerShell	-	powershell -Command "Set-Location rules; 'x' > r.md"
+B	PowerShell	-	Start-Process pwsh -WorkingDirectory rules -ArgumentList "-c 'x' > r.md"
+B	Bash	{root}/.claude	echo x > settings.json
+B	Bash	{root}/protocols	echo x 2> a.md
+B	Bash	{root}/rules	cat /tmp/x | tee r.md
+B	Bash	{root}/.claude	cp /tmp/x settings.json
+B	Bash	{root}/.claude	rm settings.json
+B	Bash	{root}/protocols	mv a.md b.md
+B	PowerShell	{root}/rules	Set-Content r.md 'x'
+B	PowerShell	{root}/rules	'x' | Out-File r.md
+B	Bash	{root}	echo x > STOP
+B	Bash	{root}	echo x > CLAUDE.md
+B	Bash	{root}	cd notes && cd ../protocols && echo x > a.md
+B	Bash	{root}/notes	cd ../protocols && echo x > a.md
+B	Bash	{root}/notes	echo x > ../rules/r.md
+# cwd format variants (inside protected dir), expect B
+B	Bash	{root}\.claude	echo x > a.txt
+B	Bash	{root}/.CLAUDE	echo x > a.txt
+# --- read-only / harmless writes, expect A ---
+A	Bash	-	cd protocols && ls 2>/dev/null
+A	Bash	-	cd protocols && cat a.md > /tmp/out.txt
+A	Bash	-	cd protocols && cat a.md > C:/Users/kyran/notes-out.txt
+A	Bash	-	cd .claude/hooks && python test_guards.py > /tmp/log.txt 2>&1
+A	PowerShell	-	Set-Location rules; Get-Content r.md > $env:TEMP\r.txt
+A	Bash	-	cd protocols && cd .. && echo x > notes/a.md
+A	Bash	-	cd rules-archive && echo x > a.md
+A	Bash	-	git commit -m "fix: cd protocols" -- notes/a.md && echo done > /tmp/d.txt
+A	Bash	-	git log -- protocols > /tmp/log.txt
+A	Bash	-	cd notes && echo x > a.md
+A	Bash	{root}/notes	echo x > a.md
+A	Bash	{root}	echo x > notes/a.md
+A	Bash	{root}/.claude/hooks	python test_guards.py 2>&1
+A	Bash	{root}/.claude/hooks	python test_guards.py > /tmp/log.txt
+A	Bash	{root}/protocols	cat a.md 2>/dev/null
+A	Bash	{root}/protocols	ls | wc -l
+A	PowerShell	{root}/rules	Get-Content r.md 2>$null
+A	Bash	-	ls | sl

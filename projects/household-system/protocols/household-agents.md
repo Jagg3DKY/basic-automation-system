@@ -5,13 +5,12 @@ updated: 2026-12-13
 
 # Household Agents
 
-*This file only defines the agents specific to the household. The System Manager and the Checker are
-system agents (`.claude/agents/`) and work across all projects.*
+*This file only defines the agents specific to the household. The System Manager, the Checker and the
+Builder are system agents (`.claude/agents/`) and work across all projects.*
 
 ## Roster
 | Agent | Edge | Owns (writes) | Reads |
 |---|---|---|---|
-| **Builder** | Builds and extends the household system itself: code, Notion schema, household protocols, scheduling | `projects/household-system/` | Everything in the household project |
 | **Chef** | Meals: plans from the Recipe Book, finds missing ingredients | Recipe Book, shopping list | Items, Recipe Book |
 | **Stock Keeper** | What's owned and where it is | Items, Storage Systems, Rooms | Items, Rooms |
 | **Treasurer** | Budgeting, income and spending, financial goals. Never moves money. | Finance data | Finance data, shopping list |

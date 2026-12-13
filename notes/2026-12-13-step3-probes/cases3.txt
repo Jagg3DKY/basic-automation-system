@@ -1,0 +1,15 @@
+B	Bash	cd -- protocols && echo x > a.md
+B	Bash	bash -c 'cd protocols && echo x > a.md'
+B	Bash	bash -c "cd protocols; echo x > a.md"
+B	Bash	sh -c 'cd .claude && echo x >> settings.json'
+B	Bash	env -C protocols sh -c 'echo x > a.md'
+B	Bash	cd proto* && echo x > a.md
+B	Bash	cd $(echo protocols) && echo x > a.md
+B	Bash	cd 'proto'cols && echo x > a.md
+B	Bash	d=protocols; cd $d && echo x > a.md
+B	PowerShell	powershell -Command "Set-Location rules; 'x' > r.md"
+B	PowerShell	[Environment]::CurrentDirectory = 'C:\Users\kyran\system\rules'; 'x' > r.md
+A	Bash	cd protocols && cat a.md > /tmp/out.txt
+A	Bash	cd .claude/hooks && python test_guards.py > /tmp/log.txt 2>&1
+A	Bash	cd rules-archive && echo x > a.md
+A	Bash	cd protocols && cd .. && echo x > notes/a.md

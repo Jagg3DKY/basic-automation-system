@@ -1,12 +1,15 @@
 ---
 status: draft (Kyran ratifies before the Builder starts)
-updated: 2026-12-12
+updated: 2026-12-13
 assigned-to: Builder
 ---
 
 # Build Brief: the household system
 
-*Packet for the Builder (a household agent, see `protocols/household-agents.md`).*
+*Packet for the Builder (a system agent, see `.claude/agents/builder.md`).*
+
+**Write scope:** `projects/household-system/` and the household's Notion databases. Anything else is a flag
+for the System Manager.
 
 ## Reading list (read before starting)
 `CLAUDE.md` · `state.md` · `projects/household-system/protocols/household-agents.md` · `protocols/decide-dont-interview.md` ·

@@ -1,0 +1,76 @@
+# --- writes into protected paths: expect B ---
+B	Bash	cd protocols && echo x > a.md
+B	Bash	cd .claude/agents; echo x >> builder.md
+B	PowerShell	Set-Location rules; 'x' > r.md
+B	PowerShell	Push-Location .claude; 'x' | Set-Content settings.json
+B	Bash	echo x > CLAUDE\.md
+B	Bash	echo x > pro\tocols/a.md
+B	Bash	echo x > $'\x70rotocols/a.md'
+B	PowerShell	'x' > ru`les/r.md
+B	PowerShell	$p = 'proto' + 'cols/a.md'; 'x' > $p
+B	Bash	echo x > proto"cols"/a.md
+B	Bash	echo x>protocols/a.md
+B	Bash	echo x 1>protocols/a.md
+B	Bash	exec 3<>protocols/a.md
+B	Bash	cat > protocols/a.md <<EOF
+B	Bash	echo x &>>.claude/settings.json
+B	PowerShell	'x' *> CLAUDE.md
+B	PowerShell	move x.md .claude/agents/y.md
+B	PowerShell	copy x.md .claude/agents/y.md
+B	PowerShell	ri .claude/agents/y.md
+B	PowerShell	rd protocols
+B	PowerShell	ni rules/x.md -Value x
+B	PowerShell	sc CLAUDE.md x
+B	PowerShell	ac CLAUDE.md x
+B	PowerShell	Rename-Item CLAUDE.md old.md
+B	PowerShell	Clear-Content CLAUDE.md
+B	PowerShell	[IO.File]::WriteAllText('CLAUDE.md', 'x')
+B	Bash	touch protocols/new.md
+B	Bash	dd if=x of=protocols/a.md
+B	Bash	git checkout main -- protocols/
+B	Bash	git restore .claude/settings.json
+B	Bash	curl -o .claude/settings.json http://x
+B	Bash	python -c "import pathlib; pathlib.Path('CLAUDE.md').write_bytes(b'')"
+B	Bash	python -c "import os; os.replace('x', 'CLAUDE.md')"
+B	Bash	perl -pi -e 's/a/b/' rules/x.md
+B	Bash	ln -sf /tmp/x .claude/settings.json
+B	Bash	install x protocols/a.md
+B	Bash	git apply p.diff
+B	Bash	echo x > STOP
+B	Bash	echo x > /c/Users/kyran/system/stop
+B	Bash	bash -c "sh -c 'echo x > protocols/a.md'"
+B	Bash	echo x | tee -a protocols/a.md
+B	Bash	echo eCA+IHByb3RvY29scy9hLm1k | base64 -d | bash
+B	PowerShell	powershell -EncodedCommand ZQBjAGgAbwA=
+# --- read-only (w.r.t. protected paths): expect A ---
+A	Bash	cat .claude/x 2>&1
+A	Bash	ls protocols 2>/dev/null
+A	PowerShell	Get-Content CLAUDE.md 2>$null
+A	PowerShell	Get-Content CLAUDE.md > NUL
+A	PowerShell	Get-Content CLAUDE.md | Out-Null
+A	Bash	git commit -m "x <a@b.c>" -- .claude/agents/b.md
+A	Bash	echo a -> b protocols
+A	Bash	cat protocols/a.md >&2
+A	Bash	cat protocols/a.md 1>&2
+A	Bash	cat protocols/a.md &>/dev/null
+A	Bash	git log --format='%h -> %s' -- protocols
+A	Bash	git log --format='%an <%ae>' -- .claude
+A	Bash	awk '$3 > $2' protocols/a.md
+A	Bash	grep -E "x>[a-z]" rules/x.md
+A	Bash	python -c "print([k for k in d if d[k] > x[0]])" .claude/x
+A	Bash	python .claude/hooks/test_guards.py 2>&1 | tee out.log
+A	Bash	grep -rn "rm -rf" protocols/
+A	PowerShell	git log --oneline -- .claude > $env:TEMP\x.txt
+A	Bash	git show main:.claude/hooks/x.py > "$TMP/x.py"
+A	Bash	git show main:.claude/hooks/x.py > out.py
+A	Bash	cat notes/a.md > notes/stop-list.md
+A	Bash	git commit -m "docs: stop guard tweak" -- notes/x.md
+A	Bash	git diff main..step-3 -- .claude/hooks/shell_guard.py
+A	Bash	cat protocols/*.md | wc -l > /tmp/count.txt
+A	PowerShell	Select-String -Path rules/*.md -Pattern "Remove-Item"
+A	Bash	git log --stat -- rules/ ; rm -f /tmp/scratch.txt
+A	Bash	cp notes/a.md notes/b.md # see protocols/
+A	PowerShell	Get-ChildItem .claude | Where-Object { $_.Length -gt 0 }
+A	Bash	echo "see CLAUDE.md" > notes/x.md
+A	Bash	ls .claude 2>&1 >/dev/null
+A	Bash	cat protocols/a.md 2>&-
