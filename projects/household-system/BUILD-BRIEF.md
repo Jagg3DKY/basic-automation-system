@@ -6,7 +6,7 @@ assigned-to: Builder
 
 # Build Brief: the household system
 
-*Packet for the Builder (a household agent, see `protocols/household-agents.md`).*
+*Packet for the Builder (a system agent, see `.claude/agents/builder.md`).*
 
 ## Reading list (read before starting)
 `CLAUDE.md` · `state.md` · `projects/household-system/protocols/household-agents.md` · `protocols/decide-dont-interview.md` ·

@@ -16,6 +16,7 @@
 - 2026-12-12 (vetoable): times in minutes, room dimensions in feet, ingredient units not modeled yet.
 - 2026-12-12: Agents generate, Kyran concludes; disk is the only channel between agents; Builder agent assigned to the household project.
 - 2026-12-12 (draft): System Manager + Checker are SYSTEM agents (agent creation: System Manager proposes, Kyran confirms). Builder, Chef, Stock Keeper, Treasurer are HOUSEHOLD agents (`projects/household-system/protocols/household-agents.md`).
+- 2026-12-13 (follow-up to the line above): the Builder is now a SYSTEM agent (step 3, F-2b-3): builds what the System Manager tasks it with, in any project; a project build follows that project's brief.
 - 2026-12-12: New projects scaffolded with the same architecture (CLAUDE.md + protocols/ + rules/): game-development-system, education-system, research-system, investment-system, vault, app-development-system. household-system got CLAUDE.md + rules/ to match. No project agents yet.
 - 2026-12-12: Secretary added as a household agent (calendar; System Manager <-> Secretary <-> calendar). Edits only Kyran's main + Birthdays calendars; all others view-only. Checker review pending.
 - 2026-12-12: BUILD phase 2 done (Notion mirror, check passed; see projects/household-system/notes/2026-12-12-phase-2.md). TEST rows left pending Kyran's OK to delete.

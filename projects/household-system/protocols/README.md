@@ -6,8 +6,8 @@ updated: 2026-12-13
 # Household Protocols
 
 Protocols that apply only to household management: food, stock, storage, budget, and how the
-household agents (roster in `household-agents.md`) do their jobs. The System Manager and
-the Checker are system agents defined in `.claude/agents/`.
+household agents (roster in `household-agents.md`) do their jobs. The System Manager, the
+Checker and the Builder are system agents defined in `.claude/agents/`.
 
 **System-wide protocols stay in `system/protocols/`** (how all work is done: decide-don't-interview,
 verify-against-reality, etc.). This folder holds the household-specific protocols that
