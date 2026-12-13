@@ -8,6 +8,9 @@ assigned-to: Builder
 
 *Packet for the Builder (a system agent, see `.claude/agents/builder.md`).*
 
+**Write scope:** `projects/household-system/` and the household's Notion databases. Anything else is a flag
+for the System Manager.
+
 ## Reading list (read before starting)
 `CLAUDE.md` · `state.md` · `projects/household-system/protocols/household-agents.md` · `protocols/decide-dont-interview.md` ·
 `protocols/verify-against-reality.md` · `protocols/close-the-loop.md` · `rules/engineering-and-process.md` ·
