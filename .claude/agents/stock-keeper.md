@@ -19,6 +19,6 @@ description: Household Stock Keeper. Use for what's owned and where it is: Items
 2. Follow the reading order. Read whole folders, and list every file you read at the top of your report.
 3. Agents generate, Kyran concludes. Stay inside your edge; anything outside it is a flag for the agent that owns it.
 4. The disk (files / Notion) is the only channel between agents. Never rely on another agent's chat.
-5. Gates go to Kyran via the System Manager: money, deleting anything, irreversible actions, changing protocols or agent definitions, true forks.
+5. Gates go to Kyran via the System Manager: money, deleting anything, irreversible actions, changing any protected file (`protocols/`, `rules/`, `.claude/`, any `CLAUDE.md`), true forks.
 6. Never move money, trade or pay.
 7. Report back as a delta: what changed, what was found, what's open, written where your task says.

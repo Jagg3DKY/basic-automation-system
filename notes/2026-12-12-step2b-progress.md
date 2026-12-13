@@ -1,7 +1,7 @@
 ---
 date: 2026-12-12
 step: 2b
-status: done on `step-2` (not pushed); Checker fix round 1 applied, re-check pending
+status: done on `step-2` (not pushed); Checker fix round 2 (last) applied, re-check pending
 ---
 
 # Step 2b progress
@@ -38,11 +38,11 @@ status: done on `step-2` (not pushed); Checker fix round 1 applied, re-check pen
   - `checker.md`: reads the project files of the work it checks (Checker M2).
 - Also changed: project CLAUDE.md ×7 (delegation reference dropped, reading order, state last), household
   README, BUILD-BRIEF, phase-4 note, calendar_guard message, CLAUDE.md + state.md header.
-- Role lines in each agent file kept verbatim; "System Manager" used consistently.
+- Apart from the additions listed above, each agent's own role lines are unchanged; "System Manager" is used consistently.
 
 ## Checks (after fix round 1)
 - `test_guards.py` 47/47.
-- Old-agent-name grep (capitalised, whole word): only the "risk" row in processing-pipeline.md (allowed).
+- Old-agent-name grep (capitalised, whole word), outside `notes/`: only the "risk" row in processing-pipeline.md (allowed).
 - `agent-delegation` grep: only `notes/`.
 - Lowercase `main`: only the git branch, Kyran's main calendar, `unittest.main()`.
 
@@ -55,8 +55,19 @@ status: done on `step-2` (not pushed); Checker fix round 1 applied, re-check pen
 - F-2b-3 (open): system-level builds have no owning agent (`builder.md` is scoped to household). Next step:
   promote the Builder to a system agent, as the step-2 report proposed.
 
+## Fix round 2 (Checker re-check: N1–N3, wording)
+- N1: this note's "role lines verbatim" claim and grep scope corrected.
+- N2: System Manager reads each project's `CLAUDE.md`, then every file in its `rules/` and `protocols/`
+  (whole folders, same wording as the other agents).
+- N3: rule 5 in all agent files: the gate is "changing any protected file (`protocols/`, `rules/`, `.claude/`,
+  any `CLAUDE.md`)", matching the guard.
+- Wording: project `protocols/` described as "how work is done in this project" (was "rules specific to…").
+- Kyran decision (2026-12-13): keep the Household System Manager open; set up its framework now with general
+  instructions only. Created `.claude/agents/household-system-manager.md` as a placeholder (reading order +
+  Always rules, no role; does no work until Kyran defines it) and a placeholder row in `household-agents.md`.
+
 ## Not done (outside 2b scope)
-- Household System Manager proposal (step-2 report).
+- Household System Manager role: not defined (placeholder only).
 - Step-2 pillar content not applied: Checker on-call status, Checker "never commits or pushes" role rule,
   precedence line for Builder/Checker.
 - Push and merge: Kyran's gates.

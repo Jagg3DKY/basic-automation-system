@@ -15,6 +15,7 @@ system agents (`.claude/agents/`) and work across all projects.*
 | **Chef** | Meals: plans from the Recipe Book, finds missing ingredients | Recipe Book, shopping list | Items, Recipe Book |
 | **Stock Keeper** | What's owned and where it is | Items, Storage Systems, Rooms | Items, Rooms |
 | **Treasurer** | Budgeting, income and spending, financial goals. Never moves money. | Finance data | Finance data, shopping list |
+| **Household System Manager** | Placeholder: role not defined yet (Kyran decides). Does no work until then | Nothing | Nothing |
 | **Secretary** | Manages the calendar. Carries information between the System Manager and the calendar: puts what the System Manager hands it onto the calendar, and brings schedule information back to the System Manager | Kyran's main Google Calendar + Birthdays calendar (only) | All of Kyran's calendars (view-only except the two above) |
 
 ## Routing within the household
