@@ -123,3 +123,56 @@ The fix round's lines reuse the wording that was already there, and none of it r
 
 ### Returned to
 The maker, via the System Manager: N1, N2, N3 and the wording point. To Kyran: N4 (does the Household System Manager proposal stay open?) and L5 (restart the session).
+
+## Final re-check (fix round 2, commit 2f8c13d)
+
+*2026-12-13, Checker. Work: `git diff 333ab72..2f8c13d`; `a31d886` only adds the re-check above.*
+
+**Verdict: PASS with findings.** N1–N4 and the wording point are closed. The placeholder matches Kyran's decision and is safe. Every "Done when" check passes. Six low findings remain, and none blocks the merge.
+
+### Files read
+- `CLAUDE.md`; `rules/` (both files); `protocols/` (all 10 files; unchanged in this step)
+- Project files: all 7 `projects/*/CLAUDE.md`; `projects/household-system/rules/README.md`, `projects/household-system/protocols/README.md`, `projects/household-system/protocols/household-agents.md`
+- All 8 files in `.claude/agents/`
+- `state.md` (read last)
+- Sources: `notes/2026-12-12-step2b-brief.md`, this report (above)
+- Work: `git diff 333ab72..2f8c13d`, `git diff --stat 2f8c13d..a31d886`, commit metadata. Maker's account (read after forming my view): `notes/2026-12-12-step2b-progress.md`
+
+### Earlier findings
+| Finding | Status | Evidence |
+|---|---|---|
+| N1 | Closed | Progress `:41` now limits the claim to the agents the fix did not touch, and `:45` says "outside `notes/`". Remaining stale lines are in P3. |
+| N2 | Closed | `system-manager.md:18` reads each project's `CLAUDE.md`, then all of its `rules/` and `protocols/`. This fits rule 2 ("Read whole folders") and uses the same wording as the other agents. |
+| N3 | Closed | Rule 5 in all 8 agent files lists `protocols/`, `rules/`, `.claude/` and any `CLAUDE.md`, which matches the guard and `system-manager.md:10`. Only `system-manager.md:26` leaves out "via the System Manager", which is correct. |
+| N4 | Closed | `state.md:29` NEXT now lists "define the Household System Manager's role". |
+| Wording | Closed | `projects/*/CLAUDE.md:13` (all 7) reads "how work is done in this project". |
+| L5 | Open (info) | The session still needs a restart. This run's agent list does not include `household-system-manager`, so the new file is not loaded yet. |
+
+### Placeholder agent (Checker review step of agent creation)
+- **Matches the decision.** `household-system-manager.md` holds the standard reading order (household variant, `:9-14`) and the 7 Always rules (`:16-23`), word for word as in the other household agents. `:7` says the role is undefined and that the agent does no work. It carries none of the role content from the step-2 report proposal (`step2-report.md:258`). Kyran's request counts as the "Kyran confirms" step (progress `:65`).
+- **Safe.** The description (`:3`) ends "Do not route work here". The routing line (`household-agents.md:22-23`) does not route to it. The roster row (`:18`) gives it no data to own or read.
+- **Consistent**, apart from P1, P4 and P5.
+
+### Done-when (run by me)
+| Check | Result |
+|---|---|
+| `git grep -n -w Main` | Outside `notes/`, the only hit is `protocols/processing-pipeline.md:38` "Main risk", which is allowed. The other hits are in the step-2 and 2b notes. PASS |
+| `git grep -n agent-delegation` | Hits are in `notes/` only. PASS |
+| Lowercase `-w main`, outside `notes/` | Every hit is the git branch, Kyran's main calendar or `unittest.main()`. PASS |
+| `test_guards.py` (Python 3.13) | 47/47 passed. PASS |
+
+Safety: this round deletes nothing. There is no remote and nothing is pushed. The working tree is clean. Both new commits use the noreply identity.
+
+### New findings (all low)
+- **P1: the household agent lists leave out the placeholder.** `projects/household-system/CLAUDE.md:19` and `projects/household-system/protocols/README.md:9,20` list five agents, but the roster (`household-agents.md:18`) and `.claude/agents/` have six. Add "Household System Manager (placeholder)" or note why it is left out.
+- **P2: state.md does not record the new decision as a decision.** `state.md:29` still says "fix round 1 applied", and the placeholder appears only as a NEXT item ("at Kyran's request"). The decision itself is only in progress `:65`. Since `state.md` holds the newest decisions, add "Kyran decision: keep the Household System Manager open; placeholder with general instructions only", and record fix round 2.
+- **P3: stale lines in the progress note.** `:36` still says the System Manager reads "each project's `CLAUDE.md` + agent roster" (now `:60`). `:43` gives checks "after fix round 1", and none are recorded for round 2. `:58` names N1–N3, but the round also closed N4.
+- **P4 (info): the placeholder gets every tool.** It has no `tools:` line, like every agent file. An agent that does no work is the simplest place to start on `state.md:25` ("only the tools their tasks need"), for example with `tools: Read`. This belongs to the open tool-limits item.
+- **P5 (info): the name contains `system-manager`.** Any search or name match on `system-manager` (the Builder naming rule, `builder.md:10`) also matches `household-system-manager`. Kyran can choose the name when he defines the role.
+- **P6 (pre-existing, cosmetic):** `projects/household-system/protocols/README.md:13` still calls the folder "the household-specific rules", which does not match the new wording.
+
+### Writing-process scrub
+The new lines reuse the existing wording, and none of them reads as AI-written. The placeholder is short and keeps the context it needs: why it exists, that it does no work, and who decides.
+
+### Ready to merge
+Yes. There are no high or medium findings, and the Done-when checks pass. No fix rounds are left, so P1–P3 and P6 go to Kyran: he can fix them by hand or add them to `state.md` NEXT. P4 and P5 belong to the work of defining the role and limiting tools. The merge and push are Kyran's gates. Restart the session after the merge (L5).

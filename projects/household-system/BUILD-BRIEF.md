@@ -11,7 +11,7 @@ assigned-to: Builder
 ## Reading list (read before starting)
 `CLAUDE.md` · `state.md` · `projects/household-system/protocols/household-agents.md` · `protocols/decide-dont-interview.md` ·
 `protocols/verify-against-reality.md` · `protocols/close-the-loop.md` · `rules/engineering-and-process.md` ·
-everything in `projects/household-system/` (including its `protocols/` folder for household-specific rules).
+everything in `projects/household-system/` (including its `protocols/` folder for household-specific protocols).
 
 ## Goal
 Build the full household system, one working phase at a time. Each phase is done only when its

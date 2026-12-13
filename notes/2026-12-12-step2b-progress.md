@@ -33,14 +33,14 @@ status: done on `step-2` (not pushed); Checker fix round 2 (last) applied, re-ch
 - Additions beyond a plain rename, each with a source:
   - `builder.md`: naming rule (brief, Step 2), worded without the old name.
   - `household-agents.md` § Adding: "the Checker reviews it before its first real task" (old `main.md` process).
-  - `system-manager.md`: reads each project's `CLAUDE.md` + agent roster; full protected-file list incl. `.claude/`
-    and STOP (Checker M2, L3).
+  - `system-manager.md`: reads each project's `CLAUDE.md`, then every file in its `rules/` and `protocols/`; full
+    protected-file list incl. `.claude/` and STOP (Checker M2, N2, L3).
   - `checker.md`: reads the project files of the work it checks (Checker M2).
 - Also changed: project CLAUDE.md ×7 (delegation reference dropped, reading order, state last), household
   README, BUILD-BRIEF, phase-4 note, calendar_guard message, CLAUDE.md + state.md header.
 - Apart from the additions listed above, each agent's own role lines are unchanged; "System Manager" is used consistently.
 
-## Checks (after fix round 1)
+## Checks (after fix round 2 and the closeout; same results after round 1)
 - `test_guards.py` 47/47.
 - Old-agent-name grep (capitalised, whole word), outside `notes/`: only the "risk" row in processing-pipeline.md (allowed).
 - `agent-delegation` grep: only `notes/`.
@@ -55,7 +55,7 @@ status: done on `step-2` (not pushed); Checker fix round 2 (last) applied, re-ch
 - F-2b-3 (open): system-level builds have no owning agent (`builder.md` is scoped to household). Next step:
   promote the Builder to a system agent, as the step-2 report proposed.
 
-## Fix round 2 (Checker re-check: N1–N3, wording)
+## Fix round 2 (Checker re-check: N1–N4, wording)
 - N1: this note's "role lines verbatim" claim and grep scope corrected.
 - N2: System Manager reads each project's `CLAUDE.md`, then every file in its `rules/` and `protocols/`
   (whole folders, same wording as the other agents).
@@ -65,6 +65,14 @@ status: done on `step-2` (not pushed); Checker fix round 2 (last) applied, re-ch
 - Kyran decision (2026-12-13): keep the Household System Manager open; set up its framework now with general
   instructions only. Created `.claude/agents/household-system-manager.md` as a placeholder (reading order +
   Always rules, no role; does no work until Kyran defines it) and a placeholder row in `household-agents.md`.
+
+## Closeout (final re-check lows, approved by Kyran 2026-12-13)
+- P1: household agent names no longer copied into `household-system/CLAUDE.md` and the protocols README; both
+  point to the roster in `household-agents.md` (single source, so new agents can't leave stale lists).
+- P2: `state.md` 2026-12-13 entry updated (rounds 1 + 2, Household System Manager decision recorded).
+- P3: this note's stale lines corrected.
+- P6: protocols README says "household-specific protocols"; same phrase fixed in `BUILD-BRIEF.md:14`.
+- P4 (tools line) and P5 (agent name) left for the role and tool-limits work.
 
 ## Not done (outside 2b scope)
 - Household System Manager role: not defined (placeholder only).

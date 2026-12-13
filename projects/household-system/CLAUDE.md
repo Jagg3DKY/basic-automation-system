@@ -16,7 +16,7 @@ Household management: food, stock, storage, budget.
 If a project protocol or rule conflicts with a system one, the system one wins and the conflict goes to Kyran.
 
 ## Agents
-Builder, Chef, Stock Keeper, Treasurer, Secretary: see `protocols/household-agents.md`. New agents are created only through the System Manager, with Kyran's confirmation.
+Household agents: see the roster in `protocols/household-agents.md`. New agents are created only through the System Manager, with Kyran's confirmation.
 
 ## Structure
 | Path | Holds |
