@@ -1,66 +1,62 @@
 ---
 date: 2026-12-12
 step: 2b
-status: steps 1–3 done on `step-2`; waiting on Kyran to delete main.md, then Checker; push on Kyran's go
+status: done on `step-2` (not pushed); Checker fix round 1 applied, re-check pending
 ---
 
 # Step 2b progress
 
-## Step 1: guard live check
-- Hooks load in this session (shell_guard fired on the first command).
-- Shell write blocked: `New-Item .claude\agents\_probe.md` → blocked by shell_guard. PASS
-- Protected file-tool edit: CLAUDE.md `.claude/agents/` row edited via Edit. Hook verified to return
-  `permissionDecision: ask` for CLAUDE.md and .claude/agents/main.md, plain allow for state.md.
-  **Whether Kyran actually saw a prompt: awaiting Kyran.** (Auto mode was active; edit succeeded.)
+## Step 1: guard live check: PASSED
+- Hooks load in a session started from `system/` (shell_guard fired on the first command).
+- Shell write blocked: `New-Item .claude\agents\_probe.md` → blocked by shell_guard.
+- Protected file-tool edit (CLAUDE.md `.claude/agents/` row): Kyran confirmed the approval prompt appeared (2026-12-13).
+  Hook also verified directly: `permissionDecision: ask` for protected paths, plain allow for `state.md`.
 - `test_guards.py`: 47/47 PASS.
-- CLAUDE.md row changed to: "Agent definitions (system-manager, checker, project agents). Protected: each
-  edit asks Kyran; blocked on `main`." (Kyran to confirm wording; it replaces the decision-4 row.)
-
-## Findings
-- F-2b-1 (shell_guard false positive): `WRITES` matches a bare `>`, so read-only commands with `2>&1`,
-  `2>/dev/null`, `->` etc. that mention `.claude`/`CLAUDE.md`/`protocols` are blocked. Fails closed, so safe,
-  but noisy. Proposed fix: match `>` only as a redirect to a target (`(?<![0-9&])>{1,2}\s*[^&\s]` and not `2>&1`,
-  `>/dev/null`, `>$null`), plus tests. Protected file: needs Kyran's approval; fold into step-2 branch.
-- F-2b-2 (test harness note): piping JSON into a hook from PowerShell 5.1 yields empty stdin parse → fail-open
-  allow. Not a live-path issue (Claude Code feeds stdin directly), but manual probes must use subprocess
-  (scratch probe) or test_guards.py.
-
-## Step 1 result
-Kyran confirmed the approval prompt appeared (2026-12-13). Gate PASSED.
+- CLAUDE.md agents row now reads: "Agent definitions (system-manager, checker, project agents). Protected: each
+  edit asks Kyran; blocked on `main`." Wording not yet confirmed by Kyran.
 
 ## Git
-- Repo initialised; baseline `3494bc5` on `main` (70 files, `.gitignore` added: pycache, .env, *.local.json, STOP).
-- Repo-local identity: `Jagg3DKY <Jagg3DKY@users.noreply.github.com>` (keeps Kyran's email out of public
-  history; vetoable before push). No remote, nothing pushed.
-- Deviations from `rules/engineering-and-process.md` § Git in the baseline: message not `type: description`,
-  staged with `git add -A`. Step-2 commit follows the rule.
+- Baseline `3494bc5` on `main` (70 files; `.gitignore`: pycache, .env, *.local.json, STOP).
+- Repo-local identity `Jagg3DKY <Jagg3DKY@users.noreply.github.com>`. No remote, nothing pushed.
+- Kyran decision (2026-12-13): the GitHub repo stays **private** (tracked files hold personal data: Checker M3).
+- Baseline deviations from `rules/engineering-and-process.md` § Git: message not `type: description`, staged
+  with `git add -A`. Later commits follow the rule.
 
 ## Steps 2–3 (on `step-2`)
-- `system-manager.md` written from the step-2 report base: no "via" in rule 5, APPROVED.txt line replaced by
-  the guard, creation process kept inline (propose → confirm → write → Checker reviews).
-- All agents: one reading order, `CLAUDE.md` → `rules/` → `protocols/` → (project `CLAUDE.md`, `rules/`,
-  `protocols/`) → `state.md` last; Builder then reads `BUILD-BRIEF.md` as its task. Kyran's call (2026-12-13):
-  state last because it holds the newest decisions; a state/protocol conflict is flagged to Kyran.
-- Writing rules applied: role lines kept verbatim; only orchestrator name, reading order and rule 2 changed;
-  "System Manager" used consistently (no synonyms).
-- Builder: naming rule added (worded without the old name so the done-when grep stays clean).
-- Project CLAUDE.md ×7, household-agents.md, household README, BUILD-BRIEF, phase-4 note, calendar_guard
-  message, CLAUDE.md + state.md header aligned to the new reading order.
-- **Open: `.claude/agents/main.md` still exists.** Deleting is a gate and shell deletes of protected paths
-  are blocked by design: Kyran removes it by hand (`! git rm .claude/agents/main.md`).
+- `main.md` → `system-manager.md`, from the step-2 report base. Rule 5 has no "via"; the APPROVED.txt line is
+  replaced by the guard; the creation process is kept inline (propose → confirm → write → Checker reviews); the
+  role rule and precedence rule are merged into one line. `main.md` deleted by Kyran by hand (`71fc3cd`).
+- One reading order for every agent and project contract: `CLAUDE.md` → `rules/` → `protocols/` → project
+  files → `state.md` last; the Builder then reads `BUILD-BRIEF.md` as its task. Kyran's call (2026-12-13): state
+  last because it holds the newest decisions; a conflict with a **rule or protocol** is flagged to Kyran (Kyran
+  approved the "rule or protocol" wording).
+- Additions beyond a plain rename, each with a source:
+  - `builder.md`: naming rule (brief, Step 2), worded without the old name.
+  - `household-agents.md` § Adding: "the Checker reviews it before its first real task" (old `main.md` process).
+  - `system-manager.md`: reads each project's `CLAUDE.md` + agent roster; full protected-file list incl. `.claude/`
+    and STOP (Checker M2, L3).
+  - `checker.md`: reads the project files of the work it checks (Checker M2).
+- Also changed: project CLAUDE.md ×7 (delegation reference dropped, reading order, state last), household
+  README, BUILD-BRIEF, phase-4 note, calendar_guard message, CLAUDE.md + state.md header.
+- Role lines in each agent file kept verbatim; "System Manager" used consistently.
 
-## Checks
-- `test_guards.py` 47/47 PASS after the calendar_guard edit.
-- Old-agent-name grep (capitalised, whole word): only "risk" row in processing-pipeline.md (allowed).
+## Checks (after fix round 1)
+- `test_guards.py` 47/47.
+- Old-agent-name grep (capitalised, whole word): only the "risk" row in processing-pipeline.md (allowed).
 - `agent-delegation` grep: only `notes/`.
-- `main.md` deleted by Kyran 2026-12-13 (`71fc3cd`).
 - Lowercase `main`: only the git branch, Kyran's main calendar, `unittest.main()`.
 
-## Not done (out of 2b scope, noted)
-- Household System Manager proposal from the step-2 report: not created.
-- F-2b-1 shell_guard fix: proposed only.
-- Push: waits for Kyran's go. Checker review: after main.md is removed.
-- F-2b-3 (role gap): system-level builds have no owning agent. `builder.md` scopes the Builder to
-  `projects/household-system/`; the System Manager does no domain work. This session acted as maker for 2b
-  (Kyran agreed 2026-12-13). Next step: promote the Builder to a system agent (household = one of its
-  projects), as the step-2 report proposed. Agent-definition change: through the guard.
+## Findings
+- F-2b-1 (open): shell_guard matches any `>`, so read-only commands with `2>&1`, `>>` or an email in `<…>` that
+  mention `.claude` / `CLAUDE.md` / `protocols` are blocked. Fails closed; reproduced by the Checker too.
+  Proposed fix: match `>` only as a redirect to a file target, plus tests.
+- F-2b-2 (note): piping JSON into a hook from PowerShell 5.1 parses as empty stdin → fail-open allow. Manual
+  probes must use subprocess or `test_guards.py`.
+- F-2b-3 (open): system-level builds have no owning agent (`builder.md` is scoped to household). Next step:
+  promote the Builder to a system agent, as the step-2 report proposed.
+
+## Not done (outside 2b scope)
+- Household System Manager proposal (step-2 report).
+- Step-2 pillar content not applied: Checker on-call status, Checker "never commits or pushes" role rule,
+  precedence line for Builder/Checker.
+- Push and merge: Kyran's gates.

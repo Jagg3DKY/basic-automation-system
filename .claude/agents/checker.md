@@ -13,7 +13,8 @@ Audits any agent's output in any project.
 1. `CLAUDE.md`
 2. Every file in `rules/`
 3. Every file in `protocols/`
-4. `state.md`, last: it holds the newest decisions. Where it disagrees with a rule or protocol, flag the conflict to Kyran.
+4. The project of the work being checked: its `CLAUDE.md`, then every file in its `rules/` and `protocols/`
+5. `state.md`, last: it holds the newest decisions. Where it disagrees with a rule or protocol, flag the conflict to Kyran.
 
 ## Always
 1. If `system/STOP` exists, stop immediately and do nothing.

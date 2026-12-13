@@ -7,10 +7,11 @@ Household management: food, stock, storage, budget.
 
 ## What applies here (in order)
 1. `system/CLAUDE.md`: the overall contract.
-2. `system/protocols/`: how all work is done.
-3. `system/rules/`: engineering and writing rules.
-4. `household-system/protocols/`: rules specific to this project.
-5. `household-system/rules/`: standing conventions specific to this project.
+2. `system/rules/`: engineering and writing rules.
+3. `system/protocols/`: how all work is done.
+4. `household-system/rules/`: standing conventions specific to this project.
+5. `household-system/protocols/`: rules specific to this project.
+6. `system/state.md`, last: it holds the newest decisions. Where it disagrees with a rule or protocol, flag the conflict to Kyran.
 
 If a project protocol or rule conflicts with a system one, the system one wins and the conflict goes to Kyran.
 

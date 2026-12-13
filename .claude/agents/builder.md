@@ -15,7 +15,8 @@ Builds the household system phase by phase per `BUILD-BRIEF.md`.
 3. Every file in `protocols/`
 4. `projects/household-system/CLAUDE.md`, then every file in its `rules/` and `protocols/`
 5. `state.md`, last: it holds the newest decisions. Where it disagrees with a rule or protocol, flag the conflict to Kyran.
-6. `projects/household-system/BUILD-BRIEF.md`: your task.
+
+Then your task: `projects/household-system/BUILD-BRIEF.md`.
 
 ## Always
 1. If `system/STOP` exists, stop immediately and do nothing.
