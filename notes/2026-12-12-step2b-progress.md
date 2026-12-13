@@ -51,8 +51,9 @@ Kyran confirmed the approval prompt appeared (2026-12-13). Gate PASSED.
 
 ## Checks
 - `test_guards.py` 47/47 PASS after the calendar_guard edit.
-- `\bMain\b` grep: only `main.md` (pending deletion) and "Main risk" in processing-pipeline.md (allowed).
-- `agent-delegation` grep: only `main.md` (pending deletion) and `notes/`.
+- Old-agent-name grep (capitalised, whole word): only "risk" row in processing-pipeline.md (allowed).
+- `agent-delegation` grep: only `notes/`.
+- `main.md` deleted by Kyran 2026-12-13 (`71fc3cd`).
 - Lowercase `main`: only the git branch, Kyran's main calendar, `unittest.main()`.
 
 ## Not done (out of 2b scope, noted)
