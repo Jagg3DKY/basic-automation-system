@@ -4,3 +4,7 @@ __pycache__/
 .env.*
 *.local.json
 STOP
+
+# effect guard (step 4a): its approved-state store and undone changes stay local
+.claude/guard-state/
+quarantine/
