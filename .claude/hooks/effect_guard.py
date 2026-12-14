@@ -25,6 +25,10 @@ Robustness (fix round 1): a changed or new file is moved aside by rename, never 
 nothing); known files are checked by path before the walk, so a flood of files can't delay their repair; every item
 is repaired on its own (one bad item doesn't stop the rest); the decision is printed before anything is logged, and
 logging never raises; the hashing is _sha2 (no OpenSSL).
+Fairness (fix round 4, F-4r-20/23): folders are listed in turns, a slice each, and every folder that holds approved
+files is in the first round, so a flood in one folder can't delay another; a protected folder no approved file is in
+is taken away whole (removed if empty, else moved unopened, outside the live tree first), never listed; links that
+need a scan to classify are scanned last, and a scan that runs out of time removes nothing.
 Usage: run_hook.py effect_guard pre|post|sync|session|prompt|subagent   (event JSON on stdin; sync = by hand)"""
 import collections, ctypes, datetime, json, os, pathlib, re, stat, sys, time
 from _sha2 import sha256  # built in; hashlib would load OpenSSL, which reads user-set environment (F-4r-3)
@@ -262,15 +266,19 @@ def qname(rel):
     return f"{now():%H%M%S}-{os.getpid()}-{_seq[0]}-{flat}.quarantined"
 
 
-def quarantine_move(rel, path):
+def quarantine_move(rel, path, outside_first=False):
     """Move a file or folder out of the way into quarantine (a rename: nothing is read, whatever its size).
-    Returns where it went, or None if no quarantine place could take it (the caller then removes or overwrites)."""
+    Returns where it went, or None if no quarantine place could take it (the caller then removes or overwrites).
+    outside_first: try the fallback (outside the live tree) before the live tree's quarantine/."""
     name = qname(rel)
     day = f"{datetime.date.today():%Y-%m-%d}"
-    for base in (ROOT, local_fallback()):
+    bases = (ROOT, local_fallback())
+    for base in (bases[::-1] if outside_first else bases):
         if base is None:
             continue
         try:
+            if base != ROOT and not os.path.lexists(base):
+                base.mkdir(parents=True)  # the fallback (checked by local_fallback), made on first use as log() does
             d = real_dir_chain(base, "quarantine", day)
             if d is None:
                 continue
@@ -351,69 +359,126 @@ def approved_bytes(rel, h):
 # ---------- walking the live tree ----------
 
 def link_reaches_protected(path, deadline):
-    """True if a folder link leads to protected-looking files (a CLAUDE.md, protocols/, rules/, .claude/)."""
+    """True if a folder link leads to protected-looking files (a CLAUDE.md, protocols/, rules/, .claude/), or to more
+    than LINK_SCAN_MAX entries (too big to tell). Out of time: OutOfTime, never a guess, so a link that leads to no
+    protected file is never removed because time ran out (F-4r-23)."""
     if not os.path.isdir(path):
         return False
     seen, stack = 0, [("", path)]
     while stack:
-        if time.monotonic() > deadline:
-            return True
         rel_d, d = stack.pop()
         try:
-            entries = list(os.scandir(d))
+            entries = os.scandir(d)
         except OSError:
             continue
-        for e in entries:
-            seen += 1
-            if seen > LINK_SCAN_MAX:
-                return True
-            rel = f"{rel_d}/{e.name}" if rel_d else e.name
-            if protected_rel(rel):
-                return True
-            if not is_link(e.path) and e.is_dir(follow_symlinks=False):
-                stack.append((rel, e.path))
+        with entries:
+            for e in entries:
+                if time.monotonic() > deadline:
+                    raise OutOfTime()
+                seen += 1
+                if seen > LINK_SCAN_MAX:
+                    return True
+                rel = f"{rel_d}/{e.name}" if rel_d else e.name
+                if protected_rel(rel):
+                    return True
+                if not is_link(e.path) and e.is_dir(follow_symlinks=False):
+                    stack.append((rel, e.path))
+        if time.monotonic() > deadline:
+            raise OutOfTime()
     return False
 
 
-def walk(ancestors, deadline, problems, where, on_new, on_link):
-    """Visit the whole live tree (links not followed). Each protected file is passed to on_new(rel, low) and each link
-    that must go to on_link(rel) as soon as it is seen, so a walk that runs out of time has still dealt with what it
-    found (F-4r-16). Order: the root, then every protected folder (protocols/, rules/, .claude/, at any depth) before
-    any other folder; other folders level by level (shallow first). A flood of files can then only hide protected
-    files placed inside the flood itself, or deeper than it. where[0] holds the folder being listed, for the
-    out-of-time message."""
-    hot, cold = [], collections.deque([""])
-    while hot or cold:
-        if time.monotonic() > deadline:
-            raise OutOfTime()
-        rel_d = hot.pop() if hot else cold.popleft()
-        where[0] = rel_d or "."
-        on(ROOT / rel_d if rel_d else ROOT)
+SLICE = 64  # entries a folder may take before the next folder gets its turn (F-4r-20)
+
+
+def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder):
+    """Visit the whole live tree (links not followed). Each protected file is passed to on_new(rel, low), each link
+    that must go to on_link(rel), each unknown protected folder to on_folder(rel), as soon as it is seen, so a walk
+    that runs out of time has still dealt with what it found (F-4r-16).
+    Fair order (F-4r-20): folders take turns, SLICE entries each, round-robin; the root and every protected folder
+    that holds an approved file (from the manifest, not found by walking) are in the first round. So a flood in one
+    folder costs every other folder at most a share of the time, never its turn.
+    A protected folder no approved file is in (`ancestors` = every folder above a manifest path) can only have come
+    from outside promote: on_folder takes it away whole, unlisted, in one step, however much it holds; only if that
+    fails is it listed like any other folder.
+    Links that need a scan to tell (leading somewhere unprotected-looking) wait until every folder has been listed:
+    a heavy harmless link can't delay the files. where[0] names what was in progress, for the out-of-time message."""
+    queue, open_its, seen_in, links = collections.deque([""]), {}, collections.Counter(), []
+    seeded = set()
+    for low, rel in sorted(ancestors.items(), key=lambda kv: (kv[0].count("/"), kv[0])):
+        p = ROOT / rel
+        if protected_rel(low) and os.path.isdir(p) and real_is_same(p):
+            queue.append(rel)
+            seeded.add(low)
+
+    def visit(rel_d, e):
+        rel = f"{rel_d}/{e.name}" if rel_d else e.name
+        low = rel.lower()
+        if low == ".git":
+            return  # git's own folder at the root only; Claude Code loads nothing from it
+        if is_link(e.path):
+            if protected_rel(rel) or low in ancestors:
+                on_link(rel)
+            else:
+                links.append((rel, e.path))
+            return
         try:
-            entries = list(os.scandir(ROOT / rel_d if rel_d else ROOT))
-        except OSError as e:
-            if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
-                problems.append(f"can't list `{show(rel_d or '.')}` ({type(e).__name__})")
-            continue
-        for i, e in enumerate(entries):
-            if i % 1000 == 999 and time.monotonic() > deadline:
+            is_dir = e.is_dir(follow_symlinks=False)
+        except OSError:
+            is_dir = False
+        if is_dir:
+            if low in seeded:
+                return
+            if protected_rel(rel) and low not in ancestors and on_folder(rel):
+                return
+            queue.append(rel)
+        elif protected_rel(rel) and low != "stop":
+            on_new(rel, low)
+
+    try:
+        while queue:
+            if time.monotonic() > deadline:
                 raise OutOfTime()
-            rel = f"{rel_d}/{e.name}" if rel_d else e.name
-            low = rel.lower()
-            if low == ".git":
-                continue  # git's own folder at the root only; Claude Code loads nothing from it
-            if is_link(e.path):
-                if protected_rel(rel) or low in ancestors or link_reaches_protected(e.path, deadline):
-                    on_link(rel)
-                continue
-            try:
-                is_dir = e.is_dir(follow_symlinks=False)
-            except OSError:
-                is_dir = False
-            if is_dir:
-                (hot if protected_rel(rel) else cold).append(rel)
-            elif protected_rel(rel) and low != "stop":
-                on_new(rel, low)
+            rel_d = queue.popleft()
+            where[0] = rel_d or "."
+            path = ROOT / rel_d if rel_d else ROOT
+            on(path)
+            it = open_its.get(rel_d)
+            if it is None:
+                try:
+                    it = open_its[rel_d] = os.scandir(path)
+                except OSError as e:
+                    if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
+                        problems.append(f"can't list `{show(rel_d or '.')}` ({type(e).__name__})")
+                    continue
+            for _ in range(SLICE):
+                if time.monotonic() > deadline:
+                    raise OutOfTime()
+                try:
+                    e = next(it, None)
+                except OSError as ex:
+                    if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
+                        problems.append(f"can't list `{show(rel_d or '.')}` ({type(ex).__name__})")
+                    e = None
+                if e is None:
+                    open_its.pop(rel_d).close()
+                    break
+                seen_in[rel_d] += 1
+                visit(rel_d, e)
+            else:
+                queue.append(rel_d)  # more to come: back of the line
+        for rel, path in links:
+            where[0] = f"{rel} (a link: checking where it leads)"
+            if link_reaches_protected(path, deadline):
+                on_link(rel)
+    except OutOfTime:
+        if seen_in and not where[0].endswith("leads)"):
+            big = max(seen_in, key=seen_in.get)
+            where[0] = big or "."
+        raise
+    finally:
+        for it in open_its.values():
+            it.close()
 
 
 # ---------- repairs ----------
@@ -515,10 +580,11 @@ def check(deadline):
     if files is None:
         return repaired, problems  # not installed: nothing to check against
     expected = {rel.lower(): (rel, h) for rel, h in files.items()}
-    ancestors = set()
-    for low in expected:
-        parts = low.split("/")
-        ancestors.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    ancestors = {}  # every folder above an approved file: lower case -> as the manifest spells it
+    for rel, _h in expected.values():
+        parts = rel.split("/")
+        for i in range(1, len(parts)):
+            ancestors.setdefault("/".join(parts[:i]).lower(), "/".join(parts[:i]))
     repair_known(expected, repaired, problems)
     removed_link = [False]
 
@@ -543,13 +609,33 @@ def check(deadline):
         except Exception as e:
             problems.append(f"new file `{show(rel)}` can't be removed ({type(e).__name__})")
 
+    def on_folder(rel):
+        """A protected folder no approved file is in: away whole, unlisted (F-4r-20). Empty: removed (nothing to
+        keep). Else moved, outside the live tree first, so a moved flood isn't walked again. False if neither worked
+        (then it is listed like any folder and its files are dealt with one by one)."""
+        path = ROOT / rel
+        try:
+            os.rmdir(path)
+            repaired.append(f"empty folder `{show(rel)}` removed (no approved file belongs there)")
+            return True
+        except OSError:
+            pass
+        try:
+            kept = quarantine_move(rel, path, outside_first=True)
+        except Exception:
+            kept = None
+        if kept:
+            repaired.append(f"folder `{show(rel)}` (no approved file belongs there) moved, unopened, to `{show(kept)}`")
+            return True
+        return False
+
     where = ["."]
     try:
-        walk(ancestors, deadline, problems, where, on_new, on_link)
+        walk(ancestors, deadline, problems, where, on_new, on_link, on_folder)
     except OutOfTime:
-        problems.append(f"the check of new files didn't finish within {BUDGET_S:g}s (it was listing `{show(where[0])}`; "
-                        "very many files there?). Known files were checked, and new ones found so far were moved aside. "
-                        "Kyran: move big folders out of the live tree")
+        problems.append(f"the check of new files didn't finish within {BUDGET_S:g}s (it was busiest at "
+                        f"`{show(where[0])}`; very many files there?). Known files were checked, and new ones found so "
+                        "far were moved aside. Kyran: move big folders out of the live tree")
     finally:
         if removed_link[0]:
             repair_known(expected, repaired, problems)  # files that sat behind a removed link
