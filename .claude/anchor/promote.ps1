@@ -30,8 +30,31 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2
 
 # --- environment hygiene: user-writable settings must not steer PowerShell or git in an elevated run ---
-$userModulePath = "$env:PSModulePath"
+# Module folders this console may have loaded from: the variable as it came in, plus the Documents known folder's
+# module folders, which PowerShell searches whatever the variable says (a parent window may have reset it: F-4r-19).
+$docs = [Environment]::GetFolderPath("MyDocuments")
+$userModulePath = (@("$env:PSModulePath".Split(";")) +
+    @($(if ($docs) { "$docs\WindowsPowerShell\Modules"; "$docs\PowerShell\Modules" })) |
+    Where-Object { $_ } | Select-Object -Unique) -join ";"
 $env:PSModulePath = "$PSHOME\Modules"
+
+# Everything this script prints passes through here: commit messages, file names and diffs come from the repo, and a
+# control character (ESC, CSI, BEL) or a bidi override in them could redraw or hide lines of the summary Kyran reads
+# before typing yes (F-4r-17). Each one is shown as a visible <U+XXXX> marker instead. Tab stays.
+function Protect-Text([string]$text) {
+    return [regex]::Replace($text, "[\x00-\x08\x0B-\x1F\x7F-\x9F‎‏‪-‮⁦-⁩]",
+        { param($m) "<U+{0:X4}>" -f [int][char]$m.Value })
+}
+function Write-Host {
+    # Shadows the cmdlet for this whole script, so no line can skip Protect-Text.
+    param([Parameter(Position = 0, ValueFromRemainingArguments = $true)]$Object, [ConsoleColor]$ForegroundColor)
+    $text = Protect-Text ((@($Object) | ForEach-Object { "$_" }) -join " ")
+    if ($PSBoundParameters.ContainsKey("ForegroundColor")) {
+        Microsoft.PowerShell.Utility\Write-Host $text -ForegroundColor $ForegroundColor
+    } else {
+        Microsoft.PowerShell.Utility\Write-Host $text
+    }
+}
 Get-ChildItem env: | Where-Object { $_.Name -like "GIT_*" -or $_.Name -like "XDG_*" } |
     ForEach-Object { Remove-Item -LiteralPath "env:$($_.Name)" }
 $env:GIT_CONFIG_GLOBAL = Join-Path $AdminDir "gitconfig"   # admin-only; may not exist (git then reads no global config)
@@ -93,7 +116,10 @@ foreach ($scope in "Process", "User") {
         if ("$e" -match "^(COR_ENABLE_PROFILING|COR_PROFILER|CORECLR_ENABLE_PROFILING|CORECLR_PROFILER|OPENSSL_)") { $loaders += "$scope variable $e" }
     }
 }
-$systemModuleRoots = @("$PSHOME", "$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:SystemRoot") | Where-Object { $_ }
+# The system roots come from Windows' known folders, not from variables the user account can set (F-4r-18's class).
+$systemModuleRoots = @("$PSHOME", [Environment]::GetFolderPath("ProgramFiles"), [Environment]::GetFolderPath("ProgramFilesX86"),
+    [Environment]::GetFolderPath("Windows")) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") + "\" }
+Write-Host "  user module folders checked: $($userModulePath.Replace(';', '; '))"
 foreach ($dir in ("$userModulePath".Split(";") | Where-Object { $_ })) {
     $isSystem = $false
     foreach ($r in $systemModuleRoots) { if ($dir.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { $isSystem = $true } }
@@ -279,9 +305,15 @@ try {
     if (Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\ClaudeCode" -Name Settings -ErrorAction SilentlyContinue) {
         Write-Host "  WARNING: HKLM\SOFTWARE\Policies\ClaudeCode\Settings exists; Claude Code uses it INSTEAD of this file" -ForegroundColor Yellow
     }
-    # HKCU is user-writable: ignored while this file exists, but its presence means something (an agent?) wrote it.
-    if (Test-Path -LiteralPath "HKCU:\SOFTWARE\Policies\ClaudeCode") {
-        Write-Host "  WARNING: HKCU\SOFTWARE\Policies\ClaudeCode exists (user-writable; ignored while this file exists). Find out who wrote it, then remove it." -ForegroundColor Yellow
+    # A user-level policy key is ignored while this file exists, but its presence means something (an agent?) wrote it.
+    # Every loaded user hive is checked, not only HKCU: promote runs in the separate admin account, so HKCU is that
+    # account's hive, while the agents run as the everyday account.
+    $hives = @(Get-ChildItem -LiteralPath "Registry::HKEY_USERS" -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSChildName -notlike "*_Classes" } | ForEach-Object { $_.PSChildName })
+    foreach ($h in $hives) {
+        if (Test-Path -LiteralPath "Registry::HKEY_USERS\$h\SOFTWARE\Policies\ClaudeCode") {
+            Write-Host "  WARNING: HKEY_USERS\$h\SOFTWARE\Policies\ClaudeCode exists (a user-level policy; ignored while this file exists). Find out who wrote it, then remove it." -ForegroundColor Yellow
+        }
     }
     Write-Host ""
     $answer = Read-Host "Type yes to promote, anything else to stop"
@@ -339,7 +371,7 @@ finally {
 Write-Host ""
 Write-Host "PROMOTED $main." -ForegroundColor Green
 Write-Host "The live tree catches up at the next tool call in any Claude Code session. To do it now, from a normal"
-Write-Host "(NOT elevated) PowerShell window:"
+Write-Host "(NOT elevated) PowerShell window, signed in as the everyday account (not this administrator account):"
 Write-Host "  '{}' | & `"$($cfg.python)`" -I -S -B `"$(Join-Path $AdminDir 'hooks\run_hook.py')`" effect_guard sync"
 Write-Host "Managed settings take effect in Claude Code sessions started from now on."
 exit 0

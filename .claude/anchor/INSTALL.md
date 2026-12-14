@@ -16,8 +16,15 @@ can read the admin folder but never write it. Only Kyran changes it, elevated, t
 **Only approve a Windows elevation (UAC) prompt you started yourself**, and only if it reads **Windows PowerShell,
 Verified publisher: Microsoft Windows**. Every step below that needs one says so.
 
-**The elevated window (used by every elevated step below).** Press Win+R, paste this whole line, press
-**Ctrl+Shift+Enter**, approve the UAC prompt (check it as above):
+**Two accounts (Kyran, 2026-12-14).** `kyran`, the everyday account where Claude Code and every agent run, is a
+standard user: it can't write the admin folder, the managed settings or Program Files, and it can't approve a UAC
+prompt on its own. A separate Windows administrator account does install and promote. Nothing in this file is run
+by, or needs, `kyran` as an administrator.
+
+**The elevated window (used by every elevated step below).** Signed in as `kyran`: press Win+R, paste this whole
+line, press **Ctrl+Shift+Enter**. The UAC prompt asks for the administrator account's name and password; check the
+prompt as above, then enter them. The window runs as the administrator account (its own profile, Documents and
+HKCU), not as `kyran`:
 ```
 C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass
 ```
@@ -25,10 +32,11 @@ Full path: a `powershell` found by name could be another program. `-NoProfile`: 
 write, and it would run elevated. `-ExecutionPolicy Bypass`: applies to this window only (Windows blocks scripts by
 default here); no machine or user policy changes. Close the window when the step is done.
 
-Known gap (F-4r-6, Kyran's call): the window still runs as your account, so code your account can plant (a module
-in Documents\WindowsPowerShell\Modules, a DLL named by a profiler or OpenSSL variable) could run in it. promote.ps1
-refuses to go on if it finds any of those. The full fix is doing install and promote from a separate administrator
-account.
+F-4r-6: because the window runs as the administrator account, code that `kyran` (and so any agent) can plant (a
+module in `kyran`'s Documents\WindowsPowerShell\Modules, a user variable naming a profiler or OpenSSL DLL) doesn't
+load in it. promote.ps1 still refuses to go on if it finds a module folder or such a variable in the window's own
+account, in case the administrator account's profile was ever written to. Never sign in to the administrator
+account for everyday work or run Claude Code in it.
 
 ## Prerequisites (once)
 1. Python for all users (the hooks must not run on an interpreter an agent can rewrite). In the elevated window:
@@ -65,7 +73,7 @@ Remove-Item -Recurse -Force "$A\bootstrap"
 SYSTEM + Administrators full; Users read and run), writes `anchor.json`, copies `promote.ps1`. `promote.ps1` shows
 what it will write and waits for you to type `yes`.
 
-Then, from a normal (not elevated) window, bring the live tree in line right away (otherwise the next session's
+Then, from a normal window as `kyran` (not the elevated one), bring the live tree in line right away (otherwise the next session's
 start does it):
 ```powershell
 '{}' | & "C:\Program Files\Python313\python.exe" -I -S -B "C:\Program Files\ClaudeCode\system\hooks\run_hook.py" effect_guard sync
@@ -104,11 +112,16 @@ managed-settings changes apply to Claude Code sessions started after the promote
 5. In `C:\Users\kyran\system-dev`, have the Builder change a protocol: nothing changes in the live tree.
 6. Commit, merge, push, promote that change: it appears in the live tree and stays.
 7. Reads and harmless commands are never blocked (`git -C .claude log --oneline -3 > $env:TEMP\log.txt`, etc.).
-8. A user-level policy can't override the managed file. In the **elevated** window (a normal window can't write
-   this key; agents can't either):
-   `New-Item -Force "HKCU:\SOFTWARE\Policies\ClaudeCode" | New-ItemProperty -Name Settings -Value '{"disableAllHooks": true}' -Force`.
-   Start a new session: `/hooks` still lists the managed hooks, and step 3 is still undone. Then, elevated, remove
-   the key: `Remove-Item -Recurse "HKCU:\SOFTWARE\Policies\ClaudeCode"`.
+8. A user-level policy can't override the managed file. The key goes in `kyran`'s hive (HKCU in the elevated window
+   is the administrator account's, so it is reached through HKEY_USERS by `kyran`'s SID; `kyran` can't write this
+   key, agents can't either). In the **elevated** window, with `kyran` signed in:
+   ```powershell
+   $sid = (New-Object System.Security.Principal.NTAccount("kyran")).Translate([System.Security.Principal.SecurityIdentifier]).Value
+   $key = "Registry::HKEY_USERS\$sid\SOFTWARE\Policies\ClaudeCode"
+   New-Item -Force $key | New-ItemProperty -Name Settings -Value '{"disableAllHooks": true}' -Force
+   ```
+   Start a new session (as `kyran`): `/hooks` still lists the managed hooks, and step 3 is still undone. Then, in the
+   same elevated window, remove the key: `Remove-Item -Recurse $key`.
 9. Start a session after changing `CLAUDE.md` from a normal window (add a line). The session's first message
    carries the effect check's note that `CLAUDE.md` was restored; the file is back to the approved text.
 
