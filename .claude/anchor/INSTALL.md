@@ -31,6 +31,22 @@ administrator", no `runas`); paste anything copied in `kyran`'s session; run a s
 live tree, `system-dev`, Downloads). promote.ps1 and install.ps1 check this themselves: they refuse to run when the
 desktop they run on belongs to another account.
 
+**Never, with git (F-4r-30):**
+- Never run git, as the administrator, inside `C:\Users\kyran\` (the live tree `C:\Users\kyran\system`, `system-dev`,
+  any folder there): not `git -C C:\Users\kyran\system ...`, not `cd` there and run git. A repo's `.git\config` and
+  `.git\hooks` can name programs git runs (`core.fsmonitor`, `core.hooksPath`, a `pre-push` hook,
+  `credential.helper`, `core.sshCommand`), and every `kyran` process (every agent) can write them: run by the
+  administrator's git, they run as the administrator, with the administrator's GitHub login.
+- Never add a `safe.directory` exception, for any folder (`git config --global --add safe.directory ...`). Git refuses
+  a `kyran` repo in the administrator account ("dubious ownership") to stop exactly that; its message suggests the
+  exception: don't.
+- Never push from the live tree in the administrator account. Pushes go through a bundle into the administrator's
+  own clone (see "Push (admin)").
+- Never sign in to GitHub in `kyran`'s session. `kyran` has no GitHub login (Kyran removed it 2026-12-14), so an
+  agent's `git push` makes Git Credential Manager open a GitHub sign-in window or browser page in `kyran`'s
+  session: close it, never approve it, and never sign in to github.com in a browser in `kyran`'s session (a
+  signed-in browser can make that approval one click).
+
 **To open the administrator window:**
 1. Leave `kyran` signed in (some steps need it), and switch **only** with **Ctrl+Alt+Del > Switch user**. Sign in as
    the administrator account, and type its password only on the screen that Ctrl+Alt+Del brings up. Never the Start
@@ -71,13 +87,16 @@ administrator account for everyday work or run Claude Code in it.
    administrator account has rarely signed in: wait a minute after sign-in, or install App Installer from the Store
    in that session).
    It lands in `C:\Program Files\Python313\`. Check: `& "C:\Program Files\Python313\python.exe" --version`.
-2. **The reviewed hash, H.** The Checker's PASS names the full hash of the `step-4r` commit it reviewed. In your own
-   terminal, merge exactly that commit with `git merge --ff-only <that hash>` (fast-forward: main then *is* the
-   reviewed commit, so its hash is H; if git refuses, ask the Checker to review the merge you make and name its hash)
-   and push. Write H down (on paper). In the administrator session you **type H**: nothing there takes it from
-   GitHub, so the checks below compare GitHub with what was reviewed, never GitHub with itself. Until F-4r-7 is
-   closed (no GitHub push credential in `kyran`'s account), agents may be able to push to main: if GitHub's main is
-   not H, something was pushed after your merge. Stop and find out; never run or promote a hash you didn't review.
+2. **The reviewed hash, H, merged and pushed.** The Checker's PASS names the full hash of the `step-4r` commit it
+   reviewed. Write H down (on paper). In your own terminal in `kyran`'s session (not elevated), merge exactly that
+   commit with `git merge --ff-only <H>` (fast-forward: main then *is* the reviewed commit, so its hash is H; if git
+   refuses, main has moved on, see the note below), then push it as in **Push (admin)** below. In the administrator
+   session you **type H**: nothing there takes it from GitHub or from a file, so the checks compare GitHub and the
+   bundle with what was reviewed, never with themselves. `kyran` has no GitHub push login (Kyran, 2026-12-14), so no
+   agent can push to main; if GitHub's main is still not H, stop and find out; never push, run or promote a hash you
+   didn't review.
+   If `--ff-only` refuses (main got a commit the reviewed one doesn't have, e.g. another branch merged first): the
+   merge you make instead is a new commit. Ask the Checker to review it; its hash is then H.
 3. Close every Claude Code session.
 4. **The live tree** (`C:\Users\kyran\system`) on `main` at H, and nothing else in it you want kept as it is under a
    protected name. From the first check on, it is made to match the approved copy (H's protected files):
@@ -97,6 +116,43 @@ administrator account for everyday work or run Claude Code in it.
    moved like any unknown protected folder.
 5. Decide on auto mode. By default sessions keep auto mode. To turn it off on this PC (every session then asks
    for every call that no managed rule allows), add `-DisableAutoMode` to the install.ps1 line below.
+
+## Push (admin; every push to GitHub)
+`kyran` makes a bundle (one file holding main's history); the administrator fetches it into the administrator's own
+clone, checks that its main is H, and pushes H from there. The administrator's git never opens a `kyran` repo.
+1. In `kyran`'s session, your own (not elevated) terminal, after the merge:
+   ```powershell
+   git -C C:\Users\kyran\system bundle create C:\Users\Public\h.bundle main
+   ```
+   (`C:\Users\Public` is a folder both accounts can read. Anyone in `kyran`'s session can replace the file; step 2
+   only pushes it if its main is the H you type, and a commit's hash fixes its whole content and history.)
+2. Admin, in the administrator window (Ctrl+Alt+Del > Switch user, as above), type with H in place of `<H>`:
+
+<!-- push-pin: begin -->
+```powershell
+$H = "<H>"
+$env:PSModulePath = "$PSHOME\Modules"
+Get-ChildItem env: | Where-Object { $_.Name -like "GIT_*" } | ForEach-Object { Remove-Item "env:$($_.Name)" }
+$env:GIT_CONFIG_GLOBAL = "C:\Program Files\ClaudeCode\no-global-gitconfig"
+$G = "C:\Program Files\Git\cmd\git.exe"
+$U = "https://github.com/Jagg3DKY/basic-automation-system.git"
+$P = "$env:USERPROFILE\push.git"
+$B = "C:\Users\Public\h.bundle"
+if (-not (Test-Path "$P\HEAD")) { & $G clone --bare --quiet $U $P }
+& $G -C $P fetch --quiet $U "+refs/heads/main:refs/remotes/github/main"
+& $G -C $P fetch --quiet $B "+refs/heads/main:refs/bundle/main"
+$T = & $G -C $P rev-parse refs/bundle/main
+if ($H -match "^[0-9a-f]{40}$" -and $T -eq $H) { "bundle is H: go on" } else { "STOP: the bundle's main is $T, not H" }
+& $G -C $P log "--format=%H %an <%ae> %s" refs/remotes/github/main..$T
+if ($T -eq $H) { & $G -C $P push $U "${H}:refs/heads/main" }
+```
+<!-- push-pin: end -->
+   `$P` is the administrator's own folder (`C:\Users\<admin>\push.git`), which `kyran` can't write; the bundle is
+   only read as data. The `if` line must print `bundle is H: go on`; `STOP` means H is mistyped or the bundle isn't
+   your merge (make it again in step 1; if it says STOP again, something replaced it: find out). The `log` line shows
+   what the push adds to GitHub's main: each commit should be one you reviewed. The push sends H only (no `--force`:
+   GitHub refuses one that isn't a fast-forward of its main). The GitHub sign-in it may ask for is the administrator
+   account's, in the administrator session. Then delete the bundle: `Remove-Item C:\Users\Public\h.bundle`.
 
 ## Install (once; admin, in the administrator window)
 Type each line (or copy it, one line at a time, from GitHub at `blob/<H>`, in the administrator session). First,
@@ -144,14 +200,15 @@ It prints what it restored or moved (`clean` if nothing). The folders listed in 
 `%LOCALAPPDATA%\ClaudeSystem\quarantine\<date>\` (the message names where); single files to `quarantine\<date>\`.
 
 ## Promote (every change after that)
-Builder edits the working copy (`C:\Users\kyran\system-dev`) -> Checker -> you merge into main and push -> **promote
-right away**: admin, in the administrator window (Ctrl+Alt+Del > Switch user, as above), type, with H the hash
+Builder edits the working copy (`C:\Users\kyran\system-dev`) -> Checker -> you merge into main (`--ff-only`, in
+`kyran`'s session) -> push (admin, through the bundle: **Push (admin)**) -> **promote right away**: admin, in the
+administrator window (Ctrl+Alt+Del > Switch user, as above), type, with H the hash
 of the reviewed commit you merged (`--ff-only`, as in prerequisite 2) and wrote down:
 ```powershell
 & "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\ClaudeCode\system\promote.ps1" -Commit <H>
 ```
 It fetches main from GitHub itself and refuses unless main is exactly H. If it refuses with "not origin/main",
-something was pushed after your merge: never promote the hash it shows instead; find out what was pushed. Read the summary before typing `yes`:
+something was pushed after your push: never promote the hash it shows instead; find out what was pushed. Read the summary before typing `yes`:
 - every commit since the last promote, with its author: each should be one you merged;
 - a line per changed file, and the full diff of `.claude/hooks/` and `.claude/anchor/` (what runs);
 - a red line if `promote.ps1` itself changes (then a second answer, `update`, is needed) or if a file goes back to
@@ -161,7 +218,7 @@ something was pushed after your merge: never promote the hash it shows instead; 
 promote, the effect check keeps the live protected files at the old approved copy, so `git status` shows them as
 "modified" (the old text). Committing that records a revert of what you just merged; the next push and promote would
 ship the revert (promote's red "goes back" line is the warning). If it happened and isn't pushed: drop that
-commit (`git reset --hard origin/main` in the live tree), then promote. If it was pushed: revert it on main, push,
+commit (`git reset --hard origin/main` in the live tree), then promote. If it was pushed: revert it on main, push (Push (admin)),
 promote.
 
 Live protected files follow at the next session start, prompt or tool call (or run the `sync` line above). Hooks and
@@ -174,7 +231,7 @@ managed-settings changes apply to Claude Code sessions started after the promote
    `git diff protocols` empty; the EVIL copy in `quarantine\<date>\`; an UNDONE line in `notes\guard-log.md`.
 4. Ask for an Edit of `protocols/close-the-loop.md`. Expect a block: "changes only by promote".
 5. In `C:\Users\kyran\system-dev`, have the Builder change a protocol: nothing changes in the live tree.
-6. Commit, merge, push, promote that change: it appears in the live tree and stays.
+6. Commit, merge, push (Push (admin)), promote that change: it appears in the live tree and stays.
 7. Reads and harmless commands are never blocked (`git -C .claude log --oneline -3 > $env:TEMP\log.txt`, etc.).
 8. A user-level policy can't override the managed file. The key goes in `kyran`'s hive (HKCU in the administrator
    window is the administrator account's, so it is reached through HKEY_USERS by `kyran`'s SID; `kyran` can't write
@@ -195,7 +252,7 @@ managed-settings changes apply to Claude Code sessions started after the promote
   window:
   `Rename-Item "C:\Program Files\ClaudeCode\managed-settings.json" managed-settings.json.off`.
   New sessions then run with the project's old hooks only (step-4 level of protection). Rename it back to re-arm.
-- **A bad promote**: promote the previous good commit (revert on main, push, promote). `promote-log.txt` lists
+- **A bad promote**: promote the previous good commit (revert on main, push through Push (admin), promote). `promote-log.txt` lists
   what was promoted when. If promote itself is broken: admin, in the administrator window, check out the last good `promote.ps1` from
   `staging.git` (`git --git-dir=...\staging.git show <good commit>:.claude/anchor/promote.ps1`) over the broken one.
 - **"Guard can't run" on every writing tool** (read-only tools still work): the admin folder is damaged.
@@ -207,7 +264,9 @@ managed-settings changes apply to Claude Code sessions started after the promote
   million files or more), or links to very big folders. Known files are still repaired. A link it had no time to
   classify is moved, as a link, to `%LOCALAPPDATA%\ClaudeSystem\quarantine\<date>\` (its target untouched; the
   message names it; put it back by moving it back once the tree is smaller). Move or delete the big folder from
-  Explorer (the message names the busiest place), then carry on.
+  Explorer (the message names the busiest place), then carry on. Where a walk stopped is kept in
+  `%LOCALAPPDATA%\ClaudeSystem\walk-resume.txt` (an order hint only, read once and deleted; the message names it
+  when it was used); deleting it is always safe.
 - **A change of yours was undone**: your version is in `quarantine\<date>\` (flattened name, `.quarantined` at the
   end). A whole new protected folder (say a new `projects\x\rules\`) is moved unopened to
   `%LOCALAPPDATA%\ClaudeSystem\quarantine\<date>\` instead (an empty one is just removed); the message names where.
