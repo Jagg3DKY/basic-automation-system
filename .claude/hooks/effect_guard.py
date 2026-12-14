@@ -1,457 +1,388 @@
-"""Effect check (step 4a): protected files may change only through an approved file-tool edit.
+"""Effect check (step 4R): the live tree's protected files always equal the admin copy.
 
-Runs before every tool call and after every shell and file-edit call. It compares the protected files
-(protocols/, rules/, .claude/, every CLAUDE.md) with the last approved state, whatever the command looked like:
-escapes, globs, variables, links, short names, encoded commands, detached or background processes are all caught
-by what they changed.
+Runs from the admin folder (run_hook.py, wired by managed settings) before every tool call and after every call that
+can write. Protected files are protocols/, rules/, .claude/ (anywhere) and every CLAUDE.md; STOP is left out
+(Kyran's switch, never undone). The only source of truth is the admin folder: manifest.json (path -> hash) and
+approved/ (the bytes), both written only by promote, run elevated by Kyran. Nothing the check decides with lives in a
+file an agent can write, so there is no approved-state store, no edit window, no HEAD rule and no seal to attack.
 
-A change is accepted when:
-- it is the file of an approved Edit/Write/MultiEdit/NotebookEdit (Kyran saw the prompt): its PostToolUse
-  (fired only when the tool ran) accepts the file. From that tool's PreToolUse until then the file is left alone
-  (at most PENDING_TTL seconds), but only while the transcript shows no result for that tool call: a denied or
-  failed edit ends the window at the next hook, so a shell write can't ride on a denied edit;
-- HEAD moved (git switch / merge / reset) and the new content was approved before for that path;
-- it only adds entries to permissions.allow in .claude/settings.local.json (Claude Code writes those when
-  Kyran picks "always allow").
-Any other change is undone: the file is restored from the approved state, a new file is moved to
-quarantine/YYYY-MM-DD/, and the changed version is kept there too, so nothing is lost. The agent is told why,
-and each event is logged in notes/guard-log.md.
+Each run walks the whole live tree without following links and makes it match the admin copy:
+- a changed or deleted protected file is restored (the changed version is kept in quarantine/);
+- a protected file the admin copy doesn't have is moved to quarantine/ (Edit/Write, git, Kyran by hand: all the same;
+  live protected files change only by promote);
+- a link (symlink or junction) at a protected path, above an approved file, or leading to protected-looking files is
+  removed; its target is never touched;
+- whatever sits in the way of a restore (a file where a folder belongs, a folder where a file belongs, a read-only
+  flag) is moved aside first.
+Quarantined copies get flattened names ending in .quarantined, so Claude Code never loads one as config.
+What it can't repair (a file held open, a folder it can't list, a check that runs out of time) is reported to the
+agent and Kyran; before the call, tools that can write are blocked with the reason, read-only tools never are.
+Mutable things (quarantine/, notes/guard-log.md) are user-writable on purpose: damaging them loses a copy or a log
+line, never makes the check accept a change.
+Usage: run_hook.py effect_guard pre|post|sync   (hook event JSON on stdin; sync = a by-hand run, prints a report)"""
+import datetime, hashlib, json, os, pathlib, stat, sys, time
 
-The approved state (.claude/guard-state/) is checked too: good.json carries a seal (seal file = its hash), and
-each stored copy must hash to its name, and a second copy of the seal plus the commit HEAD was on is kept in
-.git/effect-guard-seal. On a broken or replaced seal, a bad copy, or a deleted store (while the .git/ copy exists)
-the guard logs TAMPER and rebuilds the approved state from the commit recorded at its last save, never from the
-working tree, and not from a HEAD that may have been committed together with the tampering.
-Limit: an agent that removes both copies looks like a first run (approved state from HEAD). Same-user files can't
-be made tamper-proof against a same-user process; see notes/2026-12-13-step4-report.md.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import SYSTEM_ROOT, ADMIN_DIR, ANCHOR, protected_rel  # noqa: E402
+from run_hook import is_read_only_tool  # noqa: E402
 
-First run: the approved state is built from the last commit, not from a possibly-dirty tree. A protected file
-that differs from HEAD is restored (its changed version kept in quarantine/); an untracked protected file is
-quarantined, unless git ignores it (local by design, e.g. settings.local.json): that one is taken as it is.
-Without git (or if git fails) the working tree is the baseline, and the log says so.
+ROOT = SYSTEM_ROOT
+BUDGET_S = float((ANCHOR or {}).get("budget_s", 20))
+LINK_SCAN_MAX = 5000
+REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_seq = [0]
 
-STOP is not checked: while it exists every tool is blocked, and Kyran's STOP must never be undone.
-Fails open on a crash (hooks-as-lever.md, Kyran 2026-12-13), and logs the crash.
-Usage: effect_guard.py pre|post  (hook event JSON on stdin)."""
-import datetime, hashlib, json, os, pathlib, subprocess, sys, time
 
-try:
-    from _common import read_event, SYSTEM_ROOT, is_protected_path
-except Exception:  # _common.py deleted or broken: the guard must still run, to restore it
-    SYSTEM_ROOT = pathlib.Path(__file__).resolve().parents[2]
+class CantCheck(Exception):
+    pass
 
-    def read_event():
-        try:
-            return json.load(sys.stdin)
-        except Exception:
-            return {}
 
-    def is_protected_path(raw):
-        p = pathlib.Path(str(raw).replace("\\", "/")).resolve()
-        try:
-            rel = p.relative_to(SYSTEM_ROOT)
-        except ValueError:
-            return None
-        return rel.as_posix() if protected_rel(rel.as_posix()) else None
-
-STATE = SYSTEM_ROOT / ".claude" / "guard-state"
-OBJECTS = STATE / "objects"
-GOOD = STATE / "good.json"
-SEAL = STATE / "seal"
-MARKER = SYSTEM_ROOT / ".git" / "effect-guard-seal"  # second copy of the seal + HEAD at the last save
-LOCK = STATE / "lock"
-QUARANTINE = SYSTEM_ROOT / "quarantine"
-LOG = SYSTEM_ROOT / "notes" / "guard-log.md"
-EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
-SKIP_DIRS = {".git", "__pycache__", "quarantine"}
-SKIP_REL = ("/.claude/guard-state", "/.claude/worktrees")  # the guard's own state; worktrees aren't the live system
-LOCAL_SETTINGS = ".claude/settings.local.json"
-PENDING_TTL = 900
-TRANSCRIPT_TAIL = 512 * 1024
+class OutOfTime(Exception):
+    pass
 
 
 def now():
-    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def log(line):
-    try:
-        LOG.parent.mkdir(parents=True, exist_ok=True)
-        new = not LOG.exists()
-        with open(LOG, "a", encoding="utf-8") as f:
-            if new:
-                f.write("# Guard log\n\n*Written by `.claude/hooks/effect_guard.py`. Newest last.*\n\n")
-            f.write(f"- {now()} {line}\n")
-    except Exception:
-        pass
+    return datetime.datetime.now()
 
 
 def digest(data):
-    """Hash with line endings normalized, so a git checkout's CRLF/LF conversion isn't a content change."""
+    """Hash with line endings normalized: a git checkout's CRLF/LF conversion isn't a content change."""
     return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
 
 
-def protected_rel(rel):
-    """Same rule as _common.is_protected_path, on a path already relative to system/ (no disk access)."""
-    parts = rel.lower().split("/")
-    return parts[-1] in ("claude.md", "stop") or any(x in ("protocols", "rules", ".claude") for x in parts[:-1])
-
-
-def scan():
-    """{relative posix path: bytes} of every protected file, STOP excluded."""
-    out = {}
-    for d, dirs, files in os.walk(SYSTEM_ROOT):
-        dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
-        rel_d = "/" + pathlib.Path(d).relative_to(SYSTEM_ROOT).as_posix()
-        if rel_d.startswith(SKIP_REL):
-            dirs[:] = []
-            continue
-        for name in files:
-            if name.endswith(".pyc"):
-                continue
-            p = pathlib.Path(d) / name
-            rel = is_protected_path(p)
-            if not rel or rel.lower() == "stop":
-                continue
-            try:
-                out[rel] = p.read_bytes()
-            except OSError:
-                pass
-    return out
-
-
-def head_sha():
-    """Commit HEAD points at, or None."""
-    git_dir = SYSTEM_ROOT / ".git"
+def is_link(path):
     try:
-        text = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
-        if not text.startswith("ref: "):
-            return text
-        ref = text[5:]
-        loose = git_dir / ref
-        if loose.is_file():
-            return loose.read_text(encoding="utf-8").strip()
-        packed = git_dir / "packed-refs"
-        if packed.is_file():
-            for line in packed.read_text(encoding="utf-8").splitlines():
-                if line.endswith(" " + ref):
-                    return line.split()[0]
+        return os.path.islink(path) or os.path.isjunction(path)
+    except OSError:
+        return False
+
+
+def local_fallback():
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return pathlib.Path(base) / "ClaudeSystem"
+
+
+def real_dir_chain(base, *parts):
+    """base/parts as a real folder (created if missing), or None if any piece is a link or not a folder."""
+    d = base
+    for part in parts:
+        d = d / part
+        if is_link(d):
+            return None
+        if not d.exists():
+            d.mkdir()
+    return d if d.is_dir() and not is_link(d) else None
+
+
+def log(line):
+    text = f"- {now():%Y-%m-%d %H:%M:%S} {line}\n"
+    for base, parts in ((ROOT, ("notes",)), (local_fallback(), ())):
+        try:
+            d = real_dir_chain(base, *parts) if parts else (base.mkdir(parents=True, exist_ok=True) or base)
+            if d is None:
+                continue
+            p = d / "guard-log.md"
+            if is_link(p):
+                continue
+            new = not p.exists()
+            with open(p, "a", encoding="utf-8") as f:
+                if new:
+                    f.write("# Guard log\n\n*Written by the effect check (admin folder). Newest last.*\n\n")
+                f.write(text)
+            return
+        except OSError:
+            continue
+
+
+def quarantine(rel, data=None, move_dir=None):
+    """Keep a copy of something being undone. Returns where it went, or None if no copy could be kept."""
+    _seq[0] += 1
+    name = f"{now():%H%M%S}-{os.getpid()}-{_seq[0]}-{rel.replace('/', '__')}.quarantined"
+    day = f"{datetime.date.today():%Y-%m-%d}"
+    for base in (ROOT, local_fallback()):
+        try:
+            d = real_dir_chain(base, "quarantine", day)
+            if d is None:
+                continue
+            if move_dir is not None:
+                os.rename(move_dir, d / name)
+            else:
+                with open(d / name, "xb") as f:
+                    f.write(data or b"")
+            return (d / name).relative_to(ROOT).as_posix() if base == ROOT else str(d / name)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def clear_readonly(p):
+    try:
+        os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
     except OSError:
         pass
-    return None
 
 
-def store(data):
-    h = digest(data)
-    OBJECTS.mkdir(parents=True, exist_ok=True)
-    obj = OBJECTS / h
-    if not obj.exists():
-        obj.write_bytes(data)
-    return h
-
-
-def read_marker():
-    """(seal, head) the guard last saved, kept inside .git/ as a second copy; (None, None) if there is none."""
-    try:
-        seal, _, head = MARKER.read_text(encoding="utf-8").strip().partition(" ")
-        return seal or None, head or None
-    except OSError:
-        return None, None
-
-
-def load_good():
-    """(good, problem): good is None when there is no state yet or it can't be trusted; problem says why."""
-    marker_seal, _ = read_marker()
-    if not GOOD.exists() and not SEAL.exists():
-        return None, ("approved state deleted" if marker_seal else None)
-    try:
-        raw = GOOD.read_bytes()
-        seal = SEAL.read_text(encoding="utf-8").strip()
-        if seal != hashlib.sha256(raw).hexdigest():
-            return None, "seal broken (good.json changed outside the guard)"
-        if marker_seal and seal != marker_seal:
-            return None, "approved state replaced (seal differs from the copy in .git/)"
-        good = json.loads(raw)
-        for k in ("files", "known", "pending"):
-            if not isinstance(good.get(k), dict):
-                return None, f"good.json has no valid '{k}'"
-        for h in good["files"].values():
-            obj = OBJECTS / h
-            if not obj.is_file() or digest(obj.read_bytes()) != h:
-                return None, f"stored copy {h[:12]} is missing or altered"
-        return good, None
-    except Exception as e:
-        return None, f"state unreadable ({type(e).__name__})"
-
-
-def save_good(good):
-    STATE.mkdir(parents=True, exist_ok=True)
-    raw = json.dumps(good, indent=1, sort_keys=True).encode("utf-8")
-    seal = hashlib.sha256(raw).hexdigest()
-    writes = [(GOOD, raw), (SEAL, seal.encode())]
-    if MARKER.parent.is_dir():
-        writes.append((MARKER, f"{seal} {good.get('head') or ''}".encode()))
-    for path, data in writes:
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_bytes(data)
-        os.replace(tmp, path)
-
-
-def remember(good, rel, data):
-    """Make data the approved content of rel, and add it to the contents ever approved for rel."""
-    h = store(data)
-    good["files"][rel] = h
-    known = good["known"].setdefault(rel, [])
-    if h not in known:
-        known.append(h)
-
-
-def git(*args):
-    r = subprocess.run(["git", "-C", str(SYSTEM_ROOT), *args], capture_output=True, timeout=20,
-                       stdin=subprocess.DEVNULL)
-    if r.returncode not in (0, 1):
-        raise RuntimeError(f"git {args[0]} failed")
-    return r
-
-
-def committed(files, ref="HEAD"):
-    """{rel: bytes} of the protected files as of commit ref, plus untracked ones git ignores; None without git."""
-    if not (SYSTEM_ROOT / ".git").exists():
-        return None
-    try:
-        r = git("ls-tree", "-r", "-z", "--name-only", ref)
-        if r.returncode:
-            return None
-        out = {}
-        for rel in filter(None, r.stdout.decode("utf-8").split("\0")):
-            if not protected_rel(rel) or rel.lower() == "stop" or ("/" + rel).startswith(SKIP_REL):
-                continue
-            blob = git("show", f"{ref}:{rel}")
-            if blob.returncode == 0:
-                cur = files.get(rel)
-                out[rel] = cur if cur is not None and digest(cur) == digest(blob.stdout) else blob.stdout
-        for rel, data in files.items():
-            if rel not in out and git("check-ignore", "-q", "--", rel).returncode == 0:
-                out[rel] = data
-        return out
-    except Exception:
-        return None
-
-
-def baseline(files, tampered=False):
-    """Approved state built from the last commit (see the module docstring). Returns (good, source).
-    After tampering, the commit HEAD was on at the guard's last save (from the .git/ marker) is used instead of
-    the current HEAD, so a commit made together with the tampering is not taken as approved."""
-    ref, source = "HEAD", "git HEAD"
-    _, marker_head = read_marker()
-    if tampered and marker_head:
-        ref, source = marker_head, f"commit {marker_head[:7]} (HEAD at the guard's last save)"
-    base = committed(files, ref)
-    if base is None and ref != "HEAD":
-        base, source = committed(files), "git HEAD (the last-save commit was unreadable)"
-    if base is None:
-        base, source = files, "the working tree (no usable git)"
-    good = {"files": {}, "known": {}, "pending": {}, "head": head_sha()}
-    for rel, data in base.items():
-        remember(good, rel, data)
-    return good, source
-
-
-def only_adds_allow_rules(old_bytes, new_bytes):
-    """True if settings.local.json changed only by adding entries to permissions.allow."""
-    try:
-        old = json.loads(old_bytes) if old_bytes else {}
-        new = json.loads(new_bytes)
-    except Exception:
-        return False
-    old_allow = list((old.get("permissions") or {}).get("allow") or [])
-    new_allow = list((new.get("permissions") or {}).get("allow") or [])
-    if any(r not in new_allow for r in old_allow):
-        return False
-    strip = lambda d: {**d, "permissions": {k: v for k, v in (d.get("permissions") or {}).items() if k != "allow"}}
-    return strip(old) == strip(new)
-
-
-def quarantine(rel, data):
-    day = datetime.date.today().isoformat()
-    dest = QUARANTINE / day / rel
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        dest = dest.with_name(f"{dest.name}.{int(time.time() * 1000)}")
-    dest.write_bytes(data)
-    return dest.relative_to(SYSTEM_ROOT).as_posix()
-
-
-def restore(rel, h):
-    """Replace (not overwrite) the file, which also breaks a hard link to it. Refuses an altered stored copy."""
-    target = SYSTEM_ROOT / rel
-    target.parent.mkdir(parents=True, exist_ok=True)
-    data = (OBJECTS / h).read_bytes()
-    if digest(data) != h:
-        raise RuntimeError(f"stored copy for {rel} altered")
-    tmp = target.with_name(target.name + ".guard-restore")
-    tmp.write_bytes(data)
-    if target.is_symlink():
-        target.unlink()
-    os.replace(tmp, target)
-
-
-def tool_result(transcript, tool_use_id):
-    """'error' / 'ok' if the transcript holds the result of that tool call, else None (also when unreadable)."""
-    if not transcript or not tool_use_id:
-        return None
-    try:
-        with open(transcript, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - TRANSCRIPT_TAIL))
-            tail = f.read().decode("utf-8", "replace")
-    except OSError:
-        return None
-    for line in tail.splitlines():
-        if tool_use_id not in line or '"tool_result"' not in line:
-            continue
-        try:
-            content = json.loads(line).get("message", {}).get("content") or []
-        except ValueError:
-            continue
-        for block in content if isinstance(content, list) else []:
-            if isinstance(block, dict) and block.get("type") == "tool_result" and block.get("tool_use_id") == tool_use_id:
-                return "error" if block.get("is_error") else "ok"
-    return None
-
-
-def live_pending(pending):
-    """Drop edit windows that are too old, or whose edit was denied or failed (an error result in the transcript)."""
-    t, out = time.time(), {}
-    for rel, p in pending.items():
-        if not isinstance(p, dict) or t - p.get("t", 0) >= PENDING_TTL:
-            continue
-        if tool_result(p.get("transcript"), p.get("id")) == "error":
-            log(f"edit window closed (edit denied or failed): `{rel}`")
-            continue
-        out[rel] = p
-    return out
-
-
-def accept(good, rel, cur):
-    if cur is None:
-        good["files"].pop(rel, None)
+def unlink_link(p):
+    """Remove a symlink or junction itself, never what it points to."""
+    clear_readonly(p)
+    if os.path.isdir(p):
+        os.rmdir(p)
     else:
-        remember(good, rel, cur)
+        os.unlink(p)
 
 
-def check(good, files):
-    """Undo unapproved changes. Returns the list of messages for the agent."""
-    msgs = []
-    good["pending"] = live_pending(good["pending"])
-    head, head_moved = head_sha(), False
-    if head != good.get("head"):
-        head_moved, good["head"] = True, head
-    for rel in sorted(set(files) | set(good["files"])):
-        cur, h = files.get(rel), good["files"].get(rel)
-        cur_h = digest(cur) if cur is not None else None
-        if cur_h == h:
-            continue
-        if rel in good["pending"]:
-            continue  # an edit Kyran is approving: its PostToolUse decides
-        if head_moved and (cur is None or cur_h in good["known"].get(rel, [])):
-            accept(good, rel, cur)
-            log(f"accepted (git moved HEAD to {str(head)[:7]}): `{rel}`")
-            continue
-        if rel == LOCAL_SETTINGS and cur is not None and only_adds_allow_rules(
-                (OBJECTS / h).read_bytes() if h else b"", cur):
-            remember(good, rel, cur)
-            log(f"accepted (permission rule added by Claude Code): `{rel}`")
-            continue
-        if cur is not None:
-            kept = quarantine(rel, cur)
-        if h is None:
-            (SYSTEM_ROOT / rel).unlink()
-            msg = f"new file `{rel}` moved to `{kept}`"
-        elif cur is None:
-            restore(rel, h)
-            msg = f"deleted file `{rel}` restored"
-        else:
-            restore(rel, h)
-            msg = f"`{rel}` restored; the changed version is in `{kept}`"
-        log("UNDONE: " + msg)
-        msgs.append(msg)
-    return msgs
+def remove_file(p):
+    clear_readonly(p)
+    os.remove(p)
 
 
-def lock():
-    STATE.mkdir(parents=True, exist_ok=True)
-    for _ in range(100):
-        try:
-            os.close(os.open(LOCK, os.O_CREAT | os.O_EXCL))
+# ---------- the admin copy ----------
+
+def load_manifest():
+    if ADMIN_DIR is None:
+        return None
+    try:
+        m = json.loads((ADMIN_DIR / "manifest.json").read_bytes())
+        files = m["files"]
+        if not isinstance(files, dict):
+            raise ValueError("files is not a mapping")
+    except Exception as e:
+        raise CantCheck(f"admin manifest unreadable ({type(e).__name__}: {e})")
+    for rel, h in files.items():
+        parts = rel.split("/")
+        if (not protected_rel(rel) or ":" in rel or "\\" in rel or any(p in ("", ".", "..") for p in parts)
+                or not isinstance(h, str)):
+            raise CantCheck(f"admin manifest has a bad entry: {rel!r}")
+    return files
+
+
+def approved_bytes(rel, h):
+    try:
+        data = (ADMIN_DIR / "approved" / rel).read_bytes()
+    except OSError as e:
+        raise CantCheck(f"admin copy of `{rel}` unreadable ({type(e).__name__})")
+    if digest(data) != h:
+        raise CantCheck(f"admin copy of `{rel}` doesn't match the manifest (promote again)")
+    return data
+
+
+# ---------- walking the live tree ----------
+
+def link_reaches_protected(path, deadline):
+    """True if a folder link leads to protected-looking files (a CLAUDE.md, protocols/, rules/, .claude/)."""
+    if not os.path.isdir(path):
+        return False
+    seen, stack = 0, [("", path)]
+    while stack:
+        if time.monotonic() > deadline:
             return True
-        except FileExistsError:
-            try:
-                if time.time() - LOCK.stat().st_mtime > 10:
-                    LOCK.unlink()
-                    continue
-            except OSError:
-                pass
-            time.sleep(0.05)
+        rel_d, d = stack.pop()
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            seen += 1
+            if seen > LINK_SCAN_MAX:
+                return True
+            rel = f"{rel_d}/{e.name}" if rel_d else e.name
+            if protected_rel(rel):
+                return True
+            if not is_link(e.path) and e.is_dir(follow_symlinks=False):
+                stack.append((rel, e.path))
     return False
 
 
-def edited_path(ev):
-    inp = ev.get("tool_input") or {}
-    raw = inp.get("file_path") or inp.get("notebook_path")
-    return is_protected_path(raw) if raw else None
+def walk(ancestors, deadline, problems):
+    """Regular protected files in the live tree {lower rel: rel}, and links that must go [rel]."""
+    found, links, stack = {}, [], [""]
+    while stack:
+        if time.monotonic() > deadline:
+            raise OutOfTime()
+        rel_d = stack.pop()
+        try:
+            entries = list(os.scandir(ROOT / rel_d if rel_d else ROOT))
+        except OSError as e:
+            if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
+                problems.append(f"can't list `{rel_d or '.'}` ({type(e).__name__})")
+            continue
+        for e in entries:
+            rel = f"{rel_d}/{e.name}" if rel_d else e.name
+            low = rel.lower()
+            if low == ".git":
+                continue  # git's own folder at the root only; Claude Code loads nothing from it
+            if is_link(e.path):
+                if protected_rel(rel) or low in ancestors or link_reaches_protected(e.path, deadline):
+                    links.append(rel)
+                continue
+            try:
+                is_dir = e.is_dir(follow_symlinks=False)
+            except OSError:
+                is_dir = False
+            if is_dir:
+                stack.append(rel)
+            elif protected_rel(rel) and low != "stop":
+                found[low] = rel
+    return found, links
 
 
-def run(mode, ev):
-    files = scan()
-    good, problem = load_good()
-    if good is None:
-        good, source = baseline(files, tampered=bool(problem))
-        log(("TAMPER: " + problem + "; approved state rebuilt" if problem else "baseline created") + f" from {source}")
-    tool = ev.get("tool_name", "")
-    edited = edited_path(ev) if tool in EDIT_TOOLS else None
-    if edited and edited.lower() == "stop":
-        edited = None
-    if mode == "pre" and edited:
-        # Kyran approves the edit at the prompt after this hook; the file is left alone until PostToolUse,
-        # or until the transcript shows the edit was denied or failed.
-        good["pending"][edited] = {"t": time.time(), "id": ev.get("tool_use_id"),
-                                   "transcript": ev.get("transcript_path")}
-    if mode == "post" and edited:
-        # PostToolUse fires only when the edit ran: Kyran approved it, so its result is the approved content.
-        good["pending"].pop(edited, None)
-        accept(good, edited, files.get(edited))
-    msgs = check(good, files)
-    save_good(good)
-    if problem:
-        msgs.insert(0, f"the guard's approved state was altered ({problem}); it was rebuilt from the last commit")
-    return msgs
+# ---------- repairs ----------
+
+def make_way(rel, repaired):
+    """Every folder above rel is a real folder: links removed, files in the way moved to quarantine."""
+    parts = rel.split("/")[:-1]
+    d = ROOT
+    for i, part in enumerate(parts):
+        d = d / part
+        here = "/".join(parts[:i + 1])
+        if is_link(d):
+            target = os.readlink(d) if os.path.islink(d) or os.path.isjunction(d) else "?"
+            unlink_link(d)
+            repaired.append(f"link `{here}` -> `{target}` removed")
+        elif os.path.lexists(d) and not d.is_dir():
+            data = d.read_bytes()
+            kept = quarantine(here, data)
+            remove_file(d)
+            repaired.append(f"file `{here}` was in the way, moved to `{kept}`")
+        if not d.exists():
+            d.mkdir()
+
+
+def restore(rel, data, repaired):
+    make_way(rel, repaired)
+    target = ROOT / rel
+    if is_link(target):
+        unlink_link(target)
+    elif target.is_dir():
+        kept = quarantine(rel, move_dir=target)
+        if kept is None:
+            raise OSError(f"a folder sits at `{rel}` and can't be moved aside")
+    tmp = target.with_name(f".{target.name}.{os.getpid()}-{os.urandom(4).hex()}.restore")
+    with open(tmp, "xb") as f:
+        f.write(data)
+    try:
+        try:
+            os.replace(tmp, target)
+        except PermissionError:
+            clear_readonly(target)
+            os.replace(tmp, target)
+    finally:
+        if os.path.lexists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def check(deadline):
+    """Make the live tree match the admin copy. Returns (repaired, problems): lists of messages."""
+    repaired, problems = [], []
+    files = load_manifest()
+    if files is None:
+        return repaired, problems  # not installed: nothing to check against
+    expected = {rel.lower(): (rel, h) for rel, h in files.items()}
+    ancestors = set()
+    for low in expected:
+        parts = low.split("/")
+        ancestors.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    try:
+        found, links = walk(ancestors, deadline, problems)
+        for rel in links:
+            path = ROOT / rel
+            try:
+                target = os.readlink(path)
+            except OSError:
+                target = "?"
+            try:
+                unlink_link(path)
+                repaired.append(f"link `{rel}` -> `{target}` removed (its target was not touched)")
+            except OSError as e:
+                problems.append(f"link `{rel}` can't be removed ({type(e).__name__})")
+        if links:
+            found, _ = walk(ancestors, deadline, problems)
+        for low, rel in sorted(found.items()):
+            if time.monotonic() > deadline:
+                raise OutOfTime()
+            if low in expected:
+                continue
+            path = ROOT / rel
+            try:
+                kept = quarantine(rel, path.read_bytes())
+                remove_file(path)
+                repaired.append(f"new file `{rel}` moved to `{kept}`" if kept else
+                                f"new file `{rel}` removed (no copy could be kept)")
+            except OSError as e:
+                problems.append(f"new file `{rel}` can't be removed ({type(e).__name__})")
+        for low, (rel, h) in sorted(expected.items()):
+            if time.monotonic() > deadline:
+                raise OutOfTime()
+            cur = None
+            if low in found:
+                try:
+                    cur = (ROOT / found[low]).read_bytes()
+                except OSError:
+                    cur = None  # unreadable (held open, no access): try to restore it anyway
+                if cur is not None and digest(cur) == h:
+                    continue
+            try:
+                data = approved_bytes(rel, h)
+                kept = quarantine(rel, cur) if cur is not None else None
+                restore(rel, data, repaired)
+                if low not in found:
+                    repaired.append(f"deleted file `{rel}` restored")
+                else:
+                    repaired.append(f"`{rel}` restored" + (f"; the changed version is in `{kept}`" if kept else ""))
+            except OSError as e:
+                problems.append(f"`{rel}` can't be restored ({type(e).__name__}: {e.strerror or e})")
+    except OutOfTime:
+        problems.append(f"the check didn't finish within {BUDGET_S:g}s (very many files?); it continues next call")
+    return repaired, problems
+
+
+# ---------- hook entry ----------
+
+def say(text, short):
+    return f"Effect check: {text}"[:4000], f"Effect check: {short}"[:500]
 
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "pre"
     try:
-        ev = read_event()
-        if not lock():
-            log("lock busy: check skipped (fail-open)")
-            sys.exit(0)
-        try:
-            msgs = run(mode, ev)
-        finally:
-            try:
-                LOCK.unlink()
-            except OSError:
-                pass
-    except SystemExit:
-        raise
-    except Exception as e:  # fail open (F-3-5), but leave a trace
-        log(f"CRASH ({mode}): {type(e).__name__}: {e}")
+        ev = json.load(sys.stdin)
+    except Exception:
+        ev = {}
+    tool = ev.get("tool_name", "")
+    deadline = time.monotonic() + BUDGET_S
+    try:
+        repaired, problems = check(deadline)
+    except CantCheck as e:
+        repaired, problems = [], [str(e)]
+    for m in repaired:
+        log("UNDONE: " + m)
+    for m in problems:
+        log("CAN'T REPAIR: " + m)
+    if mode == "sync":
+        print("\n".join(["repaired: " + m for m in repaired] + ["problem: " + m for m in problems]) or "clean")
         sys.exit(0)
-    if msgs:
-        print("Protected files changed without an approved file-tool edit, so the change was undone: "
-              + "; ".join(msgs) + ". Protected files change only through Edit/Write, where Kyran approves each edit. "
-              "(Kyran: if this was your own edit, your version is in quarantine/.)", file=sys.stderr)
-        sys.exit(2)
+    if not repaired and not problems:
+        sys.exit(0)
+    done = ("Protected files changed outside promote, so the change was undone: " + "; ".join(repaired) + ". "
+            if repaired else "")
+    stuck = ("Could not repair: " + "; ".join(problems) + ". " if problems else "")
+    tail = ("Live protected files change only through promote (edit the working copy; Kyran merges, pushes, "
+            "promotes). Kyran: an edit of yours is in quarantine/.")
+    text, short = say(done + stuck + tail, (f"{len(repaired)} change(s) undone. " if repaired else "")
+                      + (f"{len(problems)} problem(s) it can't repair: " + "; ".join(problems) if problems else ""))
+    if mode == "pre":
+        if problems and not is_read_only_tool(tool):
+            out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                          "permissionDecisionReason": text}, "systemMessage": short}
+        else:
+            out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text},
+                   "systemMessage": short}
+    else:
+        out = {"decision": "block", "reason": text, "systemMessage": short}
+    print(json.dumps(out))
     sys.exit(0)
 
 
