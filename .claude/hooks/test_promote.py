@@ -94,6 +94,12 @@ class World:
 
     def close(self):
         subprocess.run(["icacls", str(self.base), "/remove:d", f"*{SID}", "/T", "/C", "/Q"], capture_output=True)
+        for d, _, files in os.walk(self.base):  # git object files are read-only
+            for f in files:
+                try:
+                    os.chmod(os.path.join(d, f), 0o666)
+                except OSError:
+                    pass
         shutil.rmtree(self.base, ignore_errors=True)
 
 
@@ -174,8 +180,9 @@ def promote_writes_the_admin_folder_from_the_commit(w):
     hooks = sorted(p.name for p in (w.admin / "hooks").glob("*"))
     ms_text = w.managed.read_text(encoding="utf-8")
     ms = json.loads(ms_text)
-    cmds = [h["command"] for grp in ms["hooks"]["PreToolUse"] + ms["hooks"]["PostToolUse"] for h in grp["hooks"]]
-    points_home = all(w.admin.as_posix() + "/hooks/run_hook.py" in c for c in cmds)
+    wired = [h for grp in ms["hooks"]["PreToolUse"] + ms["hooks"]["PostToolUse"] for h in grp["hooks"]]
+    points_home = all(h["command"] == sys.executable.replace("\\", "/") and
+                      h["args"][3] == w.admin.as_posix() + "/hooks/run_hook.py" for h in wired)
     log = (w.admin / "promote-log.txt").read_text(encoding="utf-8")
     checks = {
         "commit": m["commit"] == sha, "all protected files": sorted(m["files"]) == sorted(tracked),

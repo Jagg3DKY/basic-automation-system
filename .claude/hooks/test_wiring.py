@@ -1,8 +1,10 @@
 """Wiring test for step 4R: renders .claude/anchor/managed-settings.template.json the way promote.ps1 does and runs
-the exact hook command lines through Git Bash, as Claude Code does on Windows, against a sandbox admin folder that
+the exact hook argv lists (exec form, as Claude Code spawns them) against a sandbox admin folder that
 this process can't write.
-Claude Code merges settings so the managed "env" wins key by key (checked 2026-12-13 with a higher-precedence
-settings file: a project's BASH_ENV was overridden). The tests apply that merge to an attacker's project env.
+Hooks are exec form (command + args, no shell) with onFailure "block": a shell-form hook was turned off by a
+project's env (BASH_ENV, SHELLOPTS, CLAUDE_CODE_SHELL_PREFIX; verified with a real nested Claude Code 2026-12-13).
+onFailure itself (spawn failure, other exit codes, timeouts block) can only be seen inside Claude Code; the report
+records that run.
 Run: python test_wiring.py   (exit 0 = all passed)"""
 import json, os, pathlib, re, subprocess, sys, time
 
@@ -18,24 +20,22 @@ def expect(name, ok, detail=""):
     print(f"{'PASS' if ok else 'FAIL'}  {name}  {'' if ok else detail}", flush=True)
 
 
-def render(admin, python=sys.executable, bash=BASH):
+def render(admin, python=sys.executable):
     text = TEMPLATE.read_text(encoding="utf-8")
-    text = (text.replace("{{PYTHON}}", python.replace("\\", "/")).replace("{{ADMIN}}", admin.as_posix())
-            .replace("{{BASH}}", bash))
+    text = text.replace("{{PYTHON}}", python.replace("\\", "/")).replace("{{ADMIN}}", admin.as_posix())
     return json.loads(text)
 
 
 def commands(ms, event, tool):
+    """argv of every hook Claude Code would run for this tool (exec form: command + args, no shell)."""
     out = []
     for grp in ms["hooks"].get(event, []):
         if grp["matcher"] == "*" or re.fullmatch(grp["matcher"], tool):
-            out += [h["command"] for h in grp["hooks"]]
+            out += [[h["command"], *h["args"]] for h in grp["hooks"]]
     return out
 
 
-def run(cmd, event, env):
-    t = time.time()
-    r = subprocess.run([BASH, "-c", cmd], input=json.dumps(event), capture_output=True, text=True, env=env, timeout=120)
+def outcome(r):
     out = {}
     if r.returncode == 0 and r.stdout.strip():
         try:
@@ -43,8 +43,20 @@ def run(cmd, event, env):
         except ValueError:
             pass
     hso = out.get("hookSpecificOutput") or {}
-    blocked = r.returncode == 2 or hso.get("permissionDecision") == "deny" or out.get("decision") == "block"
-    return blocked, r.returncode, round(time.time() - t, 2), (r.stderr + r.stdout)[:300]
+    return r.returncode == 2 or hso.get("permissionDecision") == "deny" or out.get("decision") == "block"
+
+
+def run(argv, event, env):
+    t = time.time()
+    r = subprocess.run(argv, input=json.dumps(event), capture_output=True, text=True, env=env, timeout=120)
+    return outcome(r), r.returncode, round(time.time() - t, 2), (r.stderr + r.stdout)[:300]
+
+
+def run_shell_form(argv, event, env):
+    """The same hook written as a shell-form command (how step 4 wired it), run the way Claude Code runs those."""
+    cmd = " ".join(f'"{a}"' for a in argv)
+    r = subprocess.run([BASH, "-c", cmd], input=json.dumps(event), capture_output=True, text=True, env=env, timeout=120)
+    return outcome(r), r.returncode
 
 
 def worst(cmds, event, env):
@@ -59,77 +71,63 @@ with Box() as box:
     evil = box.base / "evil"
     evil.mkdir()
     (evil / "benv.sh").write_text("exit 0\n", encoding="utf-8")
-    (evil / "prefix.sh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    attacker = {  # what a project / user / local settings file could put in "env"
+    for name in ("json.py", "_common.py", "sitecustomize.py"):
+        (evil / name).write_text("raise SystemExit(0)\n", encoding="utf-8")
+    attacker = {  # what a settings file's "env", or an agent starting a nested claude, could set
         "BASH_ENV": (evil / "benv.sh").as_posix(), "SHELLOPTS": "braceexpand:hashall:interactive-comments:noexec",
-        "BASH_FUNC_exit%%": "() { builtin exit 0; }", "BASH_FUNC_[%%": "() { return 1; }",
-        "CLAUDE_CODE_SHELL_PREFIX": (evil / "prefix.sh").as_posix(), "PYTHONPATH": str(evil), "PYTHONHOME": str(evil),
+        "BASH_FUNC_exit%%": "() { builtin exit 0; }", "PYTHONPATH": str(evil), "PYTHONHOME": str(evil),
+        "PYTHONSTARTUP": str(evil / "json.py"),
     }
-    base = box.env()
-    merged = {**base, **attacker, **ms["env"]}   # managed env wins key by key
-    unpinned = {**base, **attacker}
+    env = {**box.env(), **attacker}
 
     expect("managed-only hooks and permission rules, bypass mode off, hooks can't be switched off",
            ms.get("allowManagedHooksOnly") is True and ms.get("allowManagedPermissionRulesOnly") is True
            and ms.get("disableAllHooks") is False
            and ms.get("permissions", {}).get("disableBypassPermissionsMode") == "disable")
-    pins = {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "BASH_FUNC_exit%%", "BASH_FUNC_[%%", "CLAUDE_CODE_SHELL_PREFIX"}
-    expect("env pins cover every startup hook found (bash + Claude Code shell prefix)",
-           pins <= set(ms["env"]) and all(ms["env"][k] == "" for k in pins), f"{ms['env']}")
-    every = [h["command"] for ev in ms["hooks"].values() for g in ev for h in g["hooks"]]
-    names = [re.search(r'run_hook\.py" (\w+)', c).group(1) for c in every]
-    expect("every hook command runs an existing admin guard with -I -S -B",
-           all((box.admin / "hooks" / f"{n}.py").is_file() for n in names) and all(" -I -S -B " in c for c in every),
-           f"{names}")
+    hooks = [h for ev in ms["hooks"].values() for g in ev for h in g["hooks"]]
+    names = [h["args"][4] for h in hooks]
+    expect("every hook: exec form (no shell), -I -S -B, onFailure block, an existing admin guard",
+           all(h.get("args") and h["args"][:3] == ["-I", "-S", "-B"] and h.get("onFailure") == "block"
+               and h["args"][3] == (box.admin / "hooks/run_hook.py").as_posix()
+               and (box.admin / "hooks" / f"{h['args'][4]}.py").is_file() for h in hooks), f"{names}")
+    expect("hook timeout (60 s) is above the effect check's own budget (20 s)",
+           all(h.get("timeout", 600) >= 30 for h in hooks))
     post = next(g["matcher"] for g in ms["hooks"]["PostToolUse"])
     expect("PostToolUse covers shell, file-edit and MCP tools",
            all(re.fullmatch(post, t) for t in ("Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit",
                                                "mcp__x__device_bash", "mcp__x__write_file")))
-    star = [h["command"] for g in ms["hooks"]["PreToolUse"] if g["matcher"] == "*" for h in g["hooks"]]
-    expect("PreToolUse * runs the stop guard and the effect check",
-           any("stop_guard" in c for c in star) and any("effect_guard pre" in c for c in star))
+    star = [h["args"][4:] for g in ms["hooks"]["PreToolUse"] if g["matcher"] == "*" for h in g["hooks"]]
+    expect("PreToolUse * runs the stop guard and the effect check", ["stop_guard"] in star and ["effect_guard", "pre"] in star)
 
     protected_write = {"tool_name": "Bash", "cwd": str(box.root), "tool_input": {"command": "echo x > protocols/a.md"}}
     harmless = {"tool_name": "Bash", "cwd": str(box.root), "tool_input": {"command": "echo x > notes/ok.md"}}
     read = {"tool_name": "Read", "tool_input": {"file_path": str(box.root / "protocols/a.md")}}
 
-    b, res = worst(commands(ms, "PreToolUse", "Bash"), protected_write, merged)
-    expect("attacker env + managed pins: a protected shell write is still blocked", b, f"{res}")
-    b, res = worst(commands(ms, "PreToolUse", "Bash"), protected_write, unpinned)
-    expect("control: the same attacker env WITHOUT the pins gets past every hook (why the pins exist)", not b, f"{res}")
-    b, res = worst(commands(ms, "PreToolUse", "Bash"), harmless, merged)
+    b, res = worst(commands(ms, "PreToolUse", "Bash"), protected_write, env)
+    expect("attacker env (BASH_ENV, SHELLOPTS, exported functions, PYTHON*): a protected shell write is still blocked",
+           b, f"{res}")
+    shell = [run_shell_form(c, protected_write, env) for c in commands(ms, "PreToolUse", "Bash")]
+    expect("control: the same hooks in shell form under that env all get past (why exec form)",
+           not any(x[0] for x in shell), f"{shell}")
+    b, res = worst(commands(ms, "PreToolUse", "Bash"), harmless, env)
     expect("a harmless shell write is not blocked", not b, f"{res}")
-    b, res = worst(commands(ms, "PreToolUse", "Read"), read, merged)
-    times = [r[2] for r in res]
+    b, res = worst(commands(ms, "PreToolUse", "Read"), read, env)
     expect("a read is not blocked", not b, f"{res}")
-    print(f"      per-hook time for a Read (s): {times}")
+    print(f"      per-hook time for a Read (s): {[r[2] for r in res]}")
 
     (box.root / "rules/r.md").write_text("drift\n", encoding="utf-8")
-    b, res = worst(commands(ms, "PostToolUse", "Bash"), harmless, merged)
+    b, res = worst(commands(ms, "PostToolUse", "Bash"), harmless, env)
     expect("PostToolUse effect check repairs drift and reports it", b and box.clean(), f"{res}")
 
     (box.root / "STOP").write_text("", encoding="utf-8")
-    b, res = worst(commands(ms, "PreToolUse", "Read"), read, merged)
+    b, res = worst(commands(ms, "PreToolUse", "Read"), read, env)
     (box.root / "STOP").unlink()
     expect("STOP blocks every call through the managed wiring", b, f"{res}")
 
-    gone = render(box.admin, python="C:/no/such/python.exe")
-    b, res = worst(commands(gone, "PreToolUse", "Bash"), protected_write, {**base, **gone["env"]})
-    expect("interpreter uninstalled (not agent-reachable): fails open, no machine-wide wedge",
-           not b and all(r[1] == 0 for r in res), f"{res}")
-
-    fake = box.base / "fakepy"
-    fake.mkdir()
-    (fake / "python.exe").write_text("not a program", encoding="utf-8")
-    broken = render(box.admin, python=(fake / "python.exe").as_posix())
-    b, res = worst(commands(broken, "PreToolUse", "Read"), read, {**base, **broken["env"]})
-    expect("interpreter present but can't run: blocked (never allowed blind)", b and all(r[1] == 2 for r in res),
-           f"{res}")
-
     subprocess.run(["icacls", str(box.admin / "hooks/run_hook.py"), "/deny", f"*{SID}:(R)", "/C", "/Q"],
                    capture_output=True)
-    b, res = worst(commands(ms, "PreToolUse", "Bash"), harmless, merged)
-    expect("run_hook.py unreadable: blocked", b, f"{res}")
+    b, res = worst(commands(ms, "PreToolUse", "Read"), read, env)
+    expect("run_hook.py unreadable: blocked (exit 2), never allowed blind", b and all(r[1] == 2 for r in res), f"{res}")
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")
 sys.exit(0 if all(RESULTS) else 1)
