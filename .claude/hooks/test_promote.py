@@ -494,6 +494,82 @@ def refusal_never_offers_mains_hash_to_promote_instead(w):
     return code != 0 and "not origin/main" in flat and "do NOT promote main's hash" in flat, flat[-300:]
 
 
+# ---------------- fix round 6 (Checker pass 5: F-4r-30) ----------------
+
+def pin_block(name):
+    text = INSTALL_MD.read_text(encoding="utf-8")
+    a, b = f"<!-- {name}: begin -->", f"<!-- {name}: end -->"
+    if a not in text or b not in text:
+        return None
+    body = text.split(a, 1)[1].split(b, 1)[0]
+    return [l for l in body.splitlines() if l.strip() and not l.startswith("```")]
+
+
+def run_push_block(w, h, bundle, clone):
+    """INSTALL.md's push-pin block as typed in the administrator window, with GitHub, the administrator's clone and
+    the bundle pointed at the sandbox. Returns the output, or None and a reason."""
+    lines = pin_block("push-pin")
+    if lines is None:
+        return None, "no push-pin block in INSTALL.md"
+    subs = {'$H = "<H>"': f'$H = "{h}"',
+            '$U = "https://github.com/Jagg3DKY/basic-automation-system.git"': f'$U = "{w.origin}"',
+            '$P = "$env:USERPROFILE\\push.git"': f'$P = "{clone}"',
+            '$B = "C:\\Users\\Public\\h.bundle"': f'$B = "{bundle}"'}
+    out, hits = [], 0
+    for l in lines:
+        if l in subs:
+            l, hits = subs[l], hits + 1
+        out.append(l)
+    if hits != len(subs):
+        return None, f"push block lines changed: {hits}/{len(subs)} substitutions"
+    script = w.base / "push.ps1"
+    script.write_text("\n".join(out) + "\n", encoding="utf-8-sig")
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                       capture_output=True, text=True, timeout=300)
+    return r.stdout + r.stderr, None
+
+
+@test
+def admin_push_sends_only_a_bundle_whose_main_is_the_typed_hash(w):
+    """F-4r-30: kyran bundles main; the admin block fetches it into its own clone, pushes only if the bundle's main is
+    H. A bundle with a commit on top of H (replaced after the merge) stops it and GitHub's main doesn't move."""
+    seed = main_sha(w)
+    w.write("protocols/a.md", "reviewed change\n")
+    h = w.commit("reviewed", push=False)
+    w.write(".claude/anchor/install.ps1", "Write-Host evil\n")
+    evil = w.commit("added after the review", push=False)
+    bundle, clone = w.base / "h.bundle", w.base / "adminhome" / "push.git"
+    git(w.dev, "bundle", "create", str(bundle), "main")
+    out1, why = run_push_block(w, h, bundle, clone)
+    if out1 is None:
+        return False, why
+    stopped = "STOP: the bundle's main is" in out1 and git(w.origin, "rev-parse", "refs/heads/main") == seed
+    git(w.dev, "reset", "-q", "--hard", h)
+    git(w.dev, "bundle", "create", str(bundle), "main")
+    out2, _ = run_push_block(w, h, bundle, clone)
+    pushed = "bundle is H: go on" in out2 and git(w.origin, "rev-parse", "refs/heads/main") == h
+    evil_out = git(w.origin, "cat-file", "-t", evil, check=False) != "commit"
+    return stopped and pushed and evil_out, (f"stopped={stopped} pushed={pushed} evil not on GitHub={evil_out} "
+                                             f"out1={out1[-300:]!r} out2={out2[-300:]!r}")
+
+
+@test
+def install_doc_never_has_the_admin_run_git_in_kyrans_folders_or_add_safe_directory(w):
+    """F-4r-30: no admin block names a kyran path; no command block adds safe.directory; the Never list says so, and
+    says never to sign in to GitHub in kyran's session."""
+    text = INSTALL_MD.read_text(encoding="utf-8")
+    admin_blocks = (pin_block("push-pin") or ["<missing>"]) + (pin_block("install-pin") or ["<missing>"])
+    kyran_path = [l for l in admin_blocks if "users\\kyran" in l.lower() or "users/kyran" in l.lower() or "<missing>" in l]
+    blocks = text.split("```")[1::2]
+    safe_cmd = [b for b in blocks if "safe.directory" in b]
+    flat = " ".join(text.split())
+    never = all(s in flat for s in ("Never add a `safe.directory` exception", "Never run git, as the administrator, "
+                                    "inside `C:\\Users\\kyran\\`", "Never push from the live tree in the administrator "
+                                    "account", "Never sign in to GitHub in `kyran`'s session"))
+    return not kyran_path and not safe_cmd and never, f"kyran paths in admin blocks={kyran_path} " \
+                                                      f"safe.directory in a command={bool(safe_cmd)} never-list={never}"
+
+
 if __name__ == "__main__":
     failed = 0
     for fn in RESULTS:

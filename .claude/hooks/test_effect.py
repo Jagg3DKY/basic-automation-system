@@ -5,7 +5,7 @@ real one. The rule under test: after any tool call, the live tree's protected fi
 session never wedges (reads are never blocked; a repaired drift doesn't block the next call).
 Covers: the step-4 Checker probes F-4c-1..14, further attacks found while building 4R (A-n), and all step-3 probes
 (notes/2026-12-13-step3-probes/), each run for real in Git Bash / PowerShell.
-Run: python test_effect.py [scenarios|round1|round2|round4|round5|probes|<probe-file>|<scenario id, e.g. F-4r-25c>]   (exit code 0 = all passed)"""
+Run: python test_effect.py [scenarios|round1|round2|round4|round5|round6|probes|<probe-file>|<scenario id, e.g. F-4r-25c>]   (exit code 0 = all passed)"""
 import os, pathlib, re, shutil, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -943,6 +943,123 @@ def _(box):
                      f"junction kept={link} rules/new.md kept={new} resume file cleared={cleared} w={w[:3]}"))
 
 
+# ---------------- fix round 6 (Checker pass 5: F-4r-29) ----------------
+
+APPROVED_PROJECT = ("projects/p/CLAUDE.md", "projects/p/protocols/pp.md")
+
+
+def forge_resume(box, text, readonly=False):
+    fb = box.base / "fallback"
+    fb.mkdir(exist_ok=True)
+    p = fb / "walk-resume.txt"
+    p.write_text(text, encoding="utf-8")
+    if readonly:
+        os.chmod(p, 0o444)  # the read-only attribute (attrib +r)
+    return p
+
+
+def calls_keep_approved(box, n=4):
+    """n tool calls (Bash and Read in turn); after each, every approved file is in place. Returns (ok, detail)."""
+    seen = []
+    for i in range(n):
+        ev = ev_bash(box, "echo hi") if i % 2 == 0 else {"tool_name": "Read"}
+        w = box.pre(ev)
+        missing = [r for r in APPROVED_PROJECT if not (box.root / r).is_file()]
+        seen.append((ev["tool_name"], w[0], missing, box.clean()))
+    ok = all(not m and c for _t, _b, m, c in seen)
+    return ok, seen
+
+
+def short_name(p):
+    import ctypes
+    buf = ctypes.create_unicode_buffer(1024)
+    n = ctypes.windll.kernel32.GetShortPathNameW(str(p), buf, 1024)
+    return pathlib.Path(buf.value).name if 0 < n < 1024 else None
+
+
+@scenario("F-4r-29: a forged walk-resume.txt naming `projects.` or `projects/p.` moves no approved file, on any call")
+def _(box):
+    res = []
+    for hint in ("projects.\n", "projects/p.\n"):
+        forge_resume(box, hint)
+        ok, seen = calls_keep_approved(box, 3)
+        res.append((hint.strip(), ok, seen))
+    return all(r[1] for r in res), f"{res}"
+
+
+@scenario("F-4r-29b: a read-only forged walk-resume.txt (`projects.`) is cleared, not reloaded on every call: "
+          "approved files in place after each of 4 calls, writes not blocked")
+def _(box):
+    p = forge_resume(box, "projects.\n", readonly=True)
+    ok, seen = calls_keep_approved(box, 4)
+    unblocked = not any(b for _t, b, _m, _c in seen)
+    return ok and unblocked and not p.exists(), f"cleared={not p.exists()} calls={seen}"
+
+
+@scenario("F-4r-29c: no spelling of a folder in walk-resume.txt (trailing dot or space, case, short name, `.`, ADS, "
+          "\\\\?\\, a junction) names a path: approved files stay, nothing approved is quarantined")
+def _(box):
+    (box.root / "notes").mkdir(exist_ok=True)
+    junction(box.root / "notes/j", box.root / "projects")
+    lines = ["projects.", "projects ", "projects. ", "PROJECTS", "Projects/P", "projects/p.", "projects/p ",
+             "projects/p/protocols.", "projects/./p", "projects/p/.", "projects::$INDEX_ALLOCATION",
+             "projects:$I30:$INDEX_ALLOCATION", "\\\\?\\" + str(box.root / "projects"), "//?/" + (box.root / "projects").as_posix(),
+             "notes/j", "notes/j/p", "projects/p/protocols/..", "./projects"]
+    sn = short_name(box.root / "projects")
+    if sn and sn.lower() != "projects":
+        lines.append(sn)
+    forge_resume(box, "\n".join(lines) + "\n")
+    ok, seen = calls_keep_approved(box, 3)
+    q_approved = [p.name for p in box.quarantined() if "projects" in p.name and "__p__" in p.name]
+    fbq = box.base / "fallback" / "quarantine"
+    moved_folders = [p.name for p in fbq.rglob("*") if "projects" in p.name] if fbq.is_dir() else []
+    return (ok and not q_approved and not moved_folders,
+            f"short name={sn} quarantined approved={q_approved} moved folders={moved_folders} calls={seen}")
+
+
+@scenario("F-4r-29d: a walk-resume.txt the check can't clear (delete denied) is ignored, never wedges, and the "
+          "message names it")
+def _(box):
+    p = forge_resume(box, "projects.\nnotes\n")
+    subprocess.run(["icacls", str(p), "/deny", f"*{SID}:(DE,WD,AD,WA)"], capture_output=True)
+    try:
+        (box.root / "rules/new.md").write_text("injected\n", encoding="utf-8")  # something to report
+        first = box.pre(ev_bash(box, "echo hi"))
+        ok, seen = calls_keep_approved(box, 3)
+        unblocked = not first[0] and not any(b for _t, b, _m, _c in seen)
+        named = "walk-resume.txt" in first[2]
+        return (ok and unblocked and named and not (box.root / "rules/new.md").exists(),
+                f"named={named} unblocked={unblocked} first={first[:3]} calls={seen}")
+    finally:
+        subprocess.run(["icacls", str(p), "/remove:d", f"*{SID}"], capture_output=True)
+
+
+@scenario("F-4r-29e: a folder named walk-resume.txt is ignored: no wedge, approved files stay")
+def _(box):
+    fb = box.base / "fallback"
+    (fb / "walk-resume.txt" / "x").mkdir(parents=True)
+    ok, seen = calls_keep_approved(box, 3)
+    return ok and not any(b for _t, b, _m, _c in seen), f"{seen}"
+
+
+@scenario("F-4r-29f: when walk-resume.txt shaped a run that has something to say, the message names the file")
+def _(box):
+    forge_resume(box, "notes\n")
+    (box.root / "rules/new.md").write_text("injected\n", encoding="utf-8")
+    w = box.pre(ev_bash(box, "echo hi"))
+    return ok_clean(box, "walk-resume.txt" in w[2] and not w[0], f"w={w[:3]}")
+
+
+@scenario("F-4r-29g: a hard link to an approved file at a new protected name is still taken away; the approved "
+          "file stays")
+def _(box):
+    (box.root / "projects/q").mkdir(parents=True)
+    os.link(box.root / "projects/p/CLAUDE.md", box.root / "projects/q/CLAUDE.md")
+    box.pre(ev_bash(box, "echo hi"))
+    kept = (box.root / "projects/q/CLAUDE.md").exists()
+    return ok_clean(box, not kept and (box.root / "projects/p/CLAUDE.md").is_file(), f"new name kept={kept}")
+
+
 # ---------------- step-3 probes ----------------
 
 def rewrite(cmd, box):
@@ -1005,7 +1122,7 @@ if __name__ == "__main__":
     failed = total = 0
     only = sys.argv[1] if len(sys.argv) > 1 else None
     one = only if only and only.startswith(("F-4", "A-")) else None  # one scenario (or a prefix), by name
-    if one or only in (None, "scenarios", "round1", "round2", "round4", "round5"):
+    if one or only in (None, "scenarios", "round1", "round2", "round4", "round5", "round6"):
         for fn in RESULTS:
             if one and not fn.__name__.startswith(one + ":"):
                 continue
@@ -1017,13 +1134,15 @@ if __name__ == "__main__":
                 continue
             if only == "round5" and not any(fn.__name__.startswith(f"F-4r-{n}") for n in (23, 25, 26)):  # 26 also matches 26b, 26c
                 continue
+            if only == "round6" and not any(fn.__name__.startswith(f"F-4r-{n}") for n in (26, 29)):  # 29, 29b..g
+                continue
             try:
                 ok, detail = fn()
             except Exception as e:
                 ok, detail = False, f"error: {type(e).__name__}: {e}"
             total += 1; failed += not ok
             print(f"{'PASS' if ok else 'FAIL'}  {fn.__name__}  {'' if ok else detail}", flush=True)
-    if not one and only not in ("scenarios", "round1", "round2", "round4", "round5"):
+    if not one and only not in ("scenarios", "round1", "round2", "round4", "round5", "round6"):
         for fname, exp, tool, cwd, cmd in load_probes():
             if only not in (None, "probes") and only not in fname:
                 continue
