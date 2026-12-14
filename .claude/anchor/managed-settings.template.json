@@ -5,6 +5,7 @@
   "permissions": {
     "disableBypassPermissionsMode": "disable"
   },
+  "disableAutoMode": "disable",
   "env": {
     "BASH_ENV": "",
     "ENV": "",

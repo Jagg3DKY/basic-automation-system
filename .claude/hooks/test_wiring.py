@@ -84,6 +84,9 @@ with Box() as box:
            ms.get("allowManagedHooksOnly") is True and ms.get("allowManagedPermissionRulesOnly") is True
            and ms.get("disableAllHooks") is False
            and ms.get("permissions", {}).get("disableBypassPermissionsMode") == "disable")
+    expect("auto mode off; sources never merged (first-wins keeps the user-writable HKCU key out)",
+           ms.get("disableAutoMode") == "disable" and "managedSourcesBehavior" not in ms
+           and "merge" not in json.dumps(ms))
     hooks = [h for ev in ms["hooks"].values() for g in ev for h in g["hooks"]]
     names = [h["args"][4] for h in hooks]
     expect("every hook: exec form (no shell), -I -S -B, onFailure block, an existing admin guard",

@@ -203,6 +203,10 @@ try {
     if (Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\ClaudeCode" -Name Settings -ErrorAction SilentlyContinue) {
         Write-Host "  WARNING: HKLM\SOFTWARE\Policies\ClaudeCode\Settings exists; Claude Code uses it INSTEAD of this file" -ForegroundColor Yellow
     }
+    # HKCU is user-writable: ignored while this file exists, but its presence means something (an agent?) wrote it.
+    if (Test-Path -LiteralPath "HKCU:\SOFTWARE\Policies\ClaudeCode") {
+        Write-Host "  WARNING: HKCU\SOFTWARE\Policies\ClaudeCode exists (user-writable; ignored while this file exists). Find out who wrote it, then remove it." -ForegroundColor Yellow
+    }
     Write-Host ""
     $answer = Read-Host "Type yes to promote, anything else to stop"
     if ($answer -cne "yes") { Stop-Promote "not confirmed; nothing changed." }

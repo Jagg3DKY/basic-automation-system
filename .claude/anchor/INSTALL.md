@@ -75,11 +75,17 @@ Code sessions started after the promote.
 5. In `C:\Users\kyran\system-dev`, have the Builder change a protocol: nothing changes in the live tree.
 6. Commit, merge, push, promote that change: it appears in the live tree and stays.
 7. Reads and harmless commands are never blocked (`git -C .claude log --oneline -3 > $env:TEMP\log.txt`, etc.).
+8. The user-writable policy key is ignored. From a normal window:
+   `New-Item -Force "HKCU:\SOFTWARE\Policies\ClaudeCode" | New-ItemProperty -Name Settings -Value '{"disableAllHooks": true}' -Force`.
+   Start a new session: `/hooks` still lists the managed hooks, and step 3 is still undone. Then remove the key:
+   `Remove-Item -Recurse "HKCU:\SOFTWARE\Policies\ClaudeCode"`. (Claude Code reads HKCU only when no admin source
+   exists. If it ever applies, the managed file is missing: see Recovery.)
 
 ## Recovery
 - **Everything blocked, or a session misbehaves after a promote**: close Claude Code. Elevated
   (Win+R, `powershell -NoProfile`, Ctrl+Shift+Enter): `Rename-Item "C:\Program Files\ClaudeCode\managed-settings.json" managed-settings.json.off`.
   New sessions then run with the project's old hooks only (step-4 level of protection). Rename it back to re-arm.
+  While disarmed, the user-writable `HKCU:\SOFTWARE\Policies\ClaudeCode` key applies; remove it before re-arming.
 - **A bad promote**: promote the previous good commit (revert on main, push, promote). `promote-log.txt` lists
   what was promoted when. If promote itself is broken: elevated, check out the last good `promote.ps1` from
   `staging.git` (`git --git-dir=...\staging.git show <good commit>:.claude/anchor/promote.ps1`) over the broken one.
@@ -90,6 +96,10 @@ Code sessions started after the promote.
   first point.
 - **A change of yours was undone**: your version is in `quarantine\<date>\` (flattened name, `.quarantined` at the
   end). Put it in the working copy and promote it.
+- **Managed file missing** (`/hooks` lists no managed hooks; `C:\Program Files\ClaudeCode\managed-settings.json`
+  is gone): an outage, because with no admin source Claude Code falls back to the user-writable HKCU key. Close Claude
+  Code. Elevated: remove `HKCU:\SOFTWARE\Policies\ClaudeCode` if it exists, then re-run
+  `& "C:\Program Files\ClaudeCode\system\promote.ps1" -Commit <main's full hash>` (it rewrites the file).
 
 ## Uninstall
 Close Claude Code. Elevated: `Remove-Item -Recurse -Force "C:\Program Files\ClaudeCode"`. The live tree keeps its
