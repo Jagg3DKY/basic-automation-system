@@ -13,7 +13,9 @@ import json, sys, pathlib
 HOOKS_DIR = pathlib.Path(__file__).resolve().parent
 ANCHOR_CONFIG = HOOKS_DIR.parent / "anchor.json"
 PROTECTED_DIRS = {"protocols", ".claude", "rules"}
-PROTECTED_FILES = {"claude.md", "stop"}
+# Instruction files Claude Code loads by itself (docs, memory page): CLAUDE.md and CLAUDE.local.md at launch and on
+# demand in subfolders; AGENTS.md when no CLAUDE.md is above it. .claude/ (agents, rules, settings) is a protected dir.
+PROTECTED_FILES = {"claude.md", "claude.local.md", "agents.md", "stop"}
 PROTECTED_BRANCHES = {"main", "master"}
 
 
@@ -60,7 +62,8 @@ def allow():
     sys.exit(0)
 
 def protected_rel(rel):
-    """The protection rule on a path relative to system/ (posix, no disk access): a CLAUDE.md or STOP anywhere, or
+    """The protection rule on a path relative to system/ (posix, no disk access): a CLAUDE.md, CLAUDE.local.md,
+    AGENTS.md or STOP anywhere, or
     anything named protocols / rules / .claude or inside such a folder. Same rule as is_protected_path."""
     parts = [x for x in rel.lower().split("/") if x not in ("", ".")]
     return bool(parts) and (parts[-1] in PROTECTED_FILES or any(x in PROTECTED_DIRS for x in parts))

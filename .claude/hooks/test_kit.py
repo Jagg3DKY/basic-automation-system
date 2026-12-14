@@ -29,7 +29,8 @@ def digest(data):
 
 def protected(rel):
     parts = [x for x in rel.lower().split("/") if x]
-    return bool(parts) and (parts[-1] in ("claude.md", "stop") or any(x in ("protocols", "rules", ".claude") for x in parts))
+    return bool(parts) and (parts[-1] in ("claude.md", "claude.local.md", "agents.md", "stop")
+                            or any(x in ("protocols", "rules", ".claude") for x in parts))
 
 
 def is_link(p):
@@ -73,7 +74,7 @@ class Box:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(data)
         (self.admin / "manifest.json").write_text(json.dumps({"commit": "seed", "files": files}), encoding="utf-8")
-        cfg = {"live_root": str(self.root)}
+        cfg = {"live_root": str(self.root), "fallback_dir": str(self.base / "fallback")}
         if budget is not None:
             cfg["budget_s"] = budget
         (self.admin / "anchor.json").write_text(json.dumps(cfg), encoding="utf-8")
@@ -129,6 +130,17 @@ class Box:
         msg = " ".join(filter(None, [r.stderr.strip(), hso.get("permissionDecisionReason"), out.get("reason"),
                                      hso.get("additionalContext"), out.get("systemMessage")]))
         return blocked, r.returncode, msg, out
+
+    def add_admin_file(self, rel, text):
+        """Put a file into the admin imitation (unlocks and relocks it)."""
+        was = self.locked
+        if was:
+            self.unlock()
+        p = self.admin / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        if was:
+            self.lock()
 
     def pre(self, event=None):
         return self.hook("effect_guard", event or {"tool_name": "Read"}, "pre")
