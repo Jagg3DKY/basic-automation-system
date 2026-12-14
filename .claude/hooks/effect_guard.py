@@ -34,6 +34,12 @@ untouched), so no link stays for lack of time; turns are shared per subtree, so 
 back quadratically; a folder lists its own entries before its subfolders take turns; and a walk out of time writes
 the folders it hadn't finished to walk-resume.txt in the fallback folder, which the next call walks first, in half
 the turns (an order hint only: everything is still walked; a forged file can delay, never skip or allow).
+Fix round 6 (F-4r-29): every path the walk names is built from names listed from disk, so no other spelling of an
+approved folder (trailing dot or space, short name, case, a link) can make its files look new. walk-resume.txt never
+names a path: its lines are only matched, exactly, against listed folder names, to pick which to walk first; it is
+read once and deleted, and one that can't be deleted is ignored, so it can't be pinned. Whatever the walk would take
+out of the live tree is first checked by place on disk: an approved file or folder is never moved out, only restored.
+Messages name walk-resume.txt when it shaped the run.
 Usage: run_hook.py effect_guard pre|post|sync|session|prompt|subagent   (event JSON on stdin; sync = by hand)"""
 import collections, ctypes, datetime, json, os, pathlib, re, stat, sys, time
 from _sha2 import sha256  # built in; hashlib would load OpenSSL, which reads user-set environment (F-4r-3)
@@ -181,6 +187,20 @@ def final_path(fd):
         return os.path.normcase(v)
     except Exception:
         return None
+
+
+def place_of(path):
+    """The one place on disk path names, however it is spelled (F-4r-29): Windows ignores a trailing dot or space
+    (abspath drops them, as Windows does), case (normcase), 8.3 short names (GetLongPathNameW) and links above it
+    (realpath of the parent). The last part itself is not followed, so a link's place is the link, and a hard link's
+    place is its own name. Raises if it can't tell."""
+    a = os.path.abspath(path)
+    parent, name = os.path.split(a)
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetLongPathNameW(a, buf, 32768)
+    if 0 < n < 32768:
+        name = os.path.basename(buf.value) or name
+    return os.path.normcase(os.path.join(os.path.realpath(parent), name))
 
 
 def known_local_appdata():
@@ -356,7 +376,7 @@ def load_manifest():
     for rel, h in files.items():
         parts = rel.split("/")
         if (not protected_rel(rel) or ":" in rel or "\\" in rel or any(p in ("", ".", "..") for p in parts)
-                or not isinstance(h, str)):
+                or any(p[-1] in ". " for p in parts if p) or not isinstance(h, str)):  # Windows drops those: F-4r-29
             raise CantCheck(f"admin manifest has a bad entry: {show(rel)!r}")
     return files
 
@@ -409,49 +429,68 @@ SLICE = 64  # entries a folder may list in one turn (F-4r-20)
 
 class _Folder:
     """A folder in the walk. turns: whose turn is next inside this folder's subtree: SELF (list SLICE more of its own
-    entries) or a child _Folder with work left. A folder leaves its parent's rotation when its subtree is done."""
-    __slots__ = ("rel", "turns")
+    entries) or a child _Folder with work left. A folder leaves its parent's rotation when its subtree is done.
+    guide: listed only to find the folders the last walk didn't finish (F-4r-29): it descends into nothing else and
+    deals with nothing it sees (the full walk does that)."""
+    __slots__ = ("rel", "turns", "guide")
 
-    def __init__(self, rel):
-        self.rel, self.turns = rel, collections.deque([SELF])
+    def __init__(self, rel, guide=False):
+        self.rel, self.turns, self.guide = rel, collections.deque([SELF]), guide
 
 
 SELF = object()
-HINT = object()  # first turn of a remembered folder: check it is still a real folder before listing it
 RESUME_NAME = "walk-resume.txt"  # in the fallback folder (outside the live tree)
 RESUME_MAX = 50000  # folders remembered at most
 RESUME_BYTES = 4 * 1024 * 1024
 
 
+def resume_path():
+    base = local_fallback()
+    return None if base is None else base / RESUME_NAME
+
+
 def load_resume():
-    """Folders the last walk ran out of time before finishing (F-4r-25/26). Only an ORDER hint, never trusted to
-    allow or to skip: each is walked first (in a share of its own), and is still walked whole. Only unprotected
-    folders are taken (a protected folder is walked from its parent as usual); anything odd is ignored."""
+    """Folders the last walk ran out of time before finishing (F-4r-25/26), and a note naming the file if it was used
+    or ignored. Returns (names, note).
+    The file is user-writable, so nothing in it ever names a path (F-4r-29): each line is only compared, exactly, with
+    folder names the walk itself lists from disk, to pick which of them to walk first. A line naming no listed folder
+    (another spelling, a link, garbage) picks nothing. Everything is still walked.
+    It is read once and removed (consumed); one that can't be removed (read-only, denied, a folder at that name, a
+    link) is ignored whole, so it can never be pinned to steer every call. A new one is written if this walk also
+    runs out of time."""
     try:
-        base = local_fallback()
-        if base is None:
-            return []
-        p = base / RESUME_NAME
-        if not os.path.lexists(p) or is_link(p) or not writable_place(p):
-            return []
-        with open(p, "rb") as f:
-            text = f.read(RESUME_BYTES).decode("utf-8", "replace")
+        p = resume_path()
+        if p is None or not os.path.lexists(p):
+            return [], None
     except Exception:
-        return []
+        return [], None
+    where = show(p)
+    try:
+        if is_link(p) or not os.path.isfile(p) or not writable_place(p):
+            return [], f"`{where}` is not a plain file: ignored (delete it)"
+        single = os.stat(p, follow_symlinks=False).st_nlink == 1
+        if single:
+            clear_readonly(p)  # never on a hard link: the attribute belongs to the file, wherever its other names are
+        with open(p, "rb") as f:
+            text = f.read(RESUME_BYTES).decode("utf-8", "replace") if single else ""
+        os.remove(p)
+    except Exception as e:
+        return [], f"`{where}` can't be read and cleared ({type(e).__name__}): ignored (delete it)"
     out, seen = [], set()
     for rel in text.splitlines()[:RESUME_MAX]:
-        low = rel.lower()
         parts = rel.split("/")
-        if (not rel or low in seen or ":" in rel or "\\" in rel or any(x in ("", ".", "..") for x in parts)
+        if (not rel or rel in seen or ":" in rel or "\\" in rel or any(x in ("", ".", "..") for x in parts)
                 or parts[0].lower() == ".git" or protected_rel(rel)):
             continue
-        seen.add(low)
+        seen.add(rel)
         out.append(rel)
-    return out
+    return out, (f"this walk first went on where the last one stopped, as `{where}` named ({len(out)} folder(s); an "
+                 "order hint only, deleted on use)" if out else None)
 
 
 def save_resume(rels):
-    """Remember where the walk stopped (best effort, never raises; an empty list clears it)."""
+    """Remember where the walk stopped (best effort, never raises; an empty list clears it). Only names the walk
+    listed from disk are written."""
     try:
         base = local_fallback()
         if base is None:
@@ -464,60 +503,77 @@ def save_resume(rels):
         if d is None:
             return
         target = d / RESUME_NAME
+        plain = (os.path.lexists(target) and not is_link(target) and os.path.isfile(target)
+                 and os.stat(target, follow_symlinks=False).st_nlink == 1)
+        if plain:
+            clear_readonly(target)  # a read-only flag must not pin it (F-4r-29)
         if not rels:
-            if os.path.lexists(target) and not is_link(target) and os.path.isfile(target):
+            if plain:
                 os.remove(target)
             return
         tmp = d / f".{RESUME_NAME}.{os.getpid()}-{os.urandom(4).hex()}"
         with open(tmp, "xb") as f:
             f.write("\n".join(rels[:RESUME_MAX]).encode("utf-8", "backslashreplace"))
-        os.replace(tmp, target)  # replaces a link or hard link at target as an entry; never writes through it
+        try:
+            os.replace(tmp, target)  # replaces a link or hard link at target as an entry; never writes through it
+        finally:
+            if os.path.lexists(tmp):
+                os.remove(tmp)
     except Exception:
         pass
+
+
+def canonical_rel(rel):
+    """rel as it is spelled on disk (realpath gives each part's own name), or None if that is not the same folder
+    name for name, case aside (a link on the way, a dropped trailing dot or space, a short name: F-4r-29)."""
+    try:
+        real = os.path.relpath(os.path.realpath(ROOT / rel), os.path.realpath(ROOT)).replace("\\", "/")
+    except Exception:
+        return None
+    return real if real.lower() == rel.lower() else None
 
 
 def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_unclassified, resume=()):
     """Visit the whole live tree (links not followed). Each protected file is passed to on_new(rel, low), each link
     that must go to on_link(rel), each unknown protected folder to on_folder(rel), as soon as it is seen, so a walk
     that runs out of time has still dealt with what it found (F-4r-16).
+    Every path the walk names is built from names it listed from disk (or, for the approved folders it starts with,
+    checked to be spelled as on disk), never from anything a user can write (F-4r-29).
     Fair order, per subtree (F-4r-20, F-4r-26): a turn is SLICE entries of one folder's listing. A folder first
-    finishes listing its own entries, then its turns are shared in rotation between its child folders' subtrees, so a flood anywhere costs a
-    sibling subtree at most a share of its parent's turns, however deep the sibling's new file is. The root and every
-    protected folder that holds an approved file (from the manifest, not found by walking) take the top-level turns
-    in rotation from the start.
+    finishes listing its own entries, then its turns are shared in rotation between its child folders' subtrees, so a
+    flood anywhere costs a sibling subtree at most a share of its parent's turns, however deep the sibling's new file
+    is. The root and every protected folder that holds an approved file (from the manifest, not found by walking) take
+    the top-level turns in rotation from the start.
     A protected folder no approved file is in (`ancestors` = every folder above a manifest path) can only have come
     from outside promote: on_folder takes it away whole, unlisted, in one step, however much it holds; only if that
     fails is it listed like any other folder.
     Links that need a scan to tell (leading somewhere unprotected-looking) wait until every folder has been listed:
     a heavy harmless link can't delay the files. Out of time with links not yet classified (F-4r-25): each goes to
     on_unclassified(rel), which takes the link itself away (its target untouched), so no link stays in the live tree
-    for lack of time. where[0] names what was in progress, for the out-of-time message."""
+    for lack of time. where[0] names what was in progress, for the out-of-time message.
+    resume: names from walk-resume.txt. A second walker (the guide) gets half the top-level turns: from the root it
+    lists only folders on the way to a name in resume, matched exactly against listed names, and the first listed
+    folder that equals one is walked whole from there (F-4r-26). A name matching nothing picks nothing."""
     top = _Folder(None)
     top.turns.clear()
     open_its, seen_in, links, done_links = {}, collections.Counter(), [], [0]
     top.turns.append(_Folder(""))
-    seeded = set()
+    claimed = set()  # folders a full walk has taken, as listed (exact): no folder is walked whole twice
     for low, rel in sorted(ancestors.items(), key=lambda kv: (kv[0].count("/"), kv[0])):
         p = ROOT / rel
         if protected_rel(low) and os.path.isdir(p) and real_is_same(p):
-            top.turns.append(_Folder(rel))
-            seeded.add(low)
-    # Across calls (F-4r-25/26): folders the last walk didn't finish are walked first, in a share of their own (half
-    # the top-level turns; the tree and the approved folders keep the other half), so a tree too big for one call is
-    # still covered over several, never restarted from scratch each time. Each is checked to be a real folder on its
-    # turn; found from its parent, it is skipped there (walked here instead), like the approved folders.
-    hinted = _Folder(None)
-    hinted.turns.clear()
-    for rel in resume:
-        if rel.lower() not in seeded:
-            f = _Folder(rel)
-            f.turns = collections.deque([HINT])
-            hinted.turns.append(f)
-            seeded.add(rel.lower())
-    if hinted.turns:
+            real = canonical_rel(rel)
+            if real is not None:
+                top.turns.append(_Folder(real))
+                claimed.add(real)
+    targets = {r for r in resume if r not in claimed}
+    on_way = {"/".join(t.split("/")[:i]) for t in targets for i in range(1, t.count("/") + 1)}
+    guide = None
+    if targets:
+        guide = _Folder("", guide=True)
         tree = _Folder(None)
         tree.turns = top.turns
-        top.turns = collections.deque([tree, hinted])
+        top.turns = collections.deque([tree, guide])
 
     def visit(rel_d, e):
         """Deal with one entry; a folder to walk is returned as a new _Folder."""
@@ -540,30 +596,45 @@ def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_un
         except OSError:
             is_dir = False
         if is_dir:
-            if low in seeded:
-                return None
+            if rel in claimed or rel in targets:
+                return None  # walked by whoever took it; a remembered one by the guide, which reaches every one listed
             if protected_rel(rel) and low not in ancestors and on_folder(rel):
                 return None
+            claimed.add(rel)
             return _Folder(rel)
         if protected_rel(rel) and low != "stop":
             on_new(rel, low)
         return None
 
-    def list_slice(f, hint=False):
+    def visit_guide(rel_d, e):
+        """The guide: only a listed folder on the way to, or equal to, a remembered name."""
+        rel = f"{rel_d}/{e.name}" if rel_d else e.name
+        if rel not in targets and rel not in on_way:
+            return None
+        try:
+            if e.is_symlink() or e.is_junction() or not e.is_dir(follow_symlinks=False):
+                return None
+        except (OSError, AttributeError):
+            return None
+        if rel in targets:
+            if rel in claimed:
+                return None
+            claimed.add(rel)
+            return _Folder(rel)  # walked whole from here (the tree's walk skips it)
+        return _Folder(rel, guide=True)
+
+    def list_slice(f):
         """One turn of f's own listing. True if it has more entries."""
         rel_d = f.rel
         where[0] = rel_d or "."
         path = ROOT / rel_d if rel_d else ROOT
         on(path)
-        if hint:  # a remembered folder, first turn: only if it still is a real folder with no link on its path
-            if is_link(path) or not os.path.isdir(path) or not real_is_same(path):
-                return False
-        it = open_its.get(rel_d)
+        it = open_its.get(id(f))
         if it is None:
             try:
-                it = open_its[rel_d] = os.scandir(path)
+                it = open_its[id(f)] = os.scandir(path)
             except OSError as e:
-                if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
+                if not f.guide and (not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors):
                     problems.append(f"can't list `{show(rel_d or '.')}` ({type(e).__name__})")
                 return False
         for _ in range(SLICE):
@@ -572,14 +643,15 @@ def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_un
             try:
                 e = next(it, None)
             except OSError as ex:
-                if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
+                if not f.guide and (not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors):
                     problems.append(f"can't list `{show(rel_d or '.')}` ({type(ex).__name__})")
                 e = None
             if e is None:
-                open_its.pop(rel_d).close()
+                open_its.pop(id(f)).close()
                 return False
-            seen_in[rel_d] += 1
-            child = visit(rel_d, e)
+            child = visit_guide(rel_d, e) if f.guide else visit(rel_d, e)
+            if not f.guide:
+                seen_in[rel_d] += 1
             if child is not None:
                 f.turns.append(child)
         return True
@@ -591,32 +663,49 @@ def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_un
         try:
             while True:
                 x = f.turns.popleft()
-                if x is SELF or x is HINT:
-                    more = list_slice(f, x is HINT)
+                if x is SELF:
+                    more = list_slice(f)
                     x = None
-                    if more:  # a folder finishes its own listing before its subfolders' turns: listing is cheap,
+                    if more and f.guide:  # the guide's listing only finds where to go on: the folders it found
+                        f.turns.append(SELF)  # take turns with it, so the work goes on while it lists
+                    elif more:  # a folder finishes its own listing before its subfolders' turns: listing is cheap,
                         f.turns.appendleft(SELF)  # and a finished listing is what lets the next call go on from here
                     break
                 chain.append((f, x))
                 f = x
         finally:
-            if x is SELF or x is HINT:
+            if x is SELF:
                 f.turns.appendleft(x)  # cut off mid-listing (out of time): still pending, so the frontier names it
             for parent, child in reversed(chain):
                 if child.turns:
                     parent.turns.append(child)
 
     def frontier():
-        """Folders with work left, in the order they'd come next: the remembered ones if any are left (so a cover of
-        the tree goes on until done), else the tree's own. A folder whose listing isn't finished is named itself
-        (listed again from the start); one whose listing is done is left out and its unfinished children named."""
-        start = [hinted] if hinted.turns else list(top.turns)
-        out, queue = [], collections.deque(start)
-        while queue and len(out) < RESUME_MAX:
-            f = queue.popleft()
-            if f.rel and (SELF in f.turns or HINT in f.turns) and not protected_rel(f.rel):
-                out.append(f.rel)
-            queue.extend(x for x in f.turns if isinstance(x, _Folder))
+        """Folders with work left, as listed names: while the guide has work, only the guide's (the ones it was
+        walking whole, then remembered names it hadn't reached yet), so a cover of the tree goes on until done; else
+        the tree's. A folder whose listing isn't finished is named itself (listed again from the start); one whose
+        listing is done is left out and its unfinished children named."""
+        out, named = [], set()
+
+        def add(rel):
+            if rel and rel not in named and not protected_rel(rel) and len(out) < RESUME_MAX:
+                named.add(rel)
+                out.append(rel)
+
+        def names(start):
+            queue = collections.deque(start)
+            while queue and len(out) < RESUME_MAX:
+                f = queue.popleft()
+                if not f.guide and SELF in f.turns:
+                    add(f.rel)
+                queue.extend(x for x in f.turns if isinstance(x, _Folder))
+
+        if guide is not None and guide.turns:
+            names([guide])
+            for t in sorted(targets - claimed):
+                add(t)
+        else:
+            names(list(top.turns))
         return out
 
     try:
@@ -741,9 +830,11 @@ def repair_known(expected, repaired, problems):
             problems.append(f"`{show(rel)}` can't be restored ({type(e).__name__}: {show(getattr(e, 'strerror', None) or e)})")
 
 
-def check(deadline):
-    """Make the live tree match the admin copy. Returns (repaired, problems): lists of messages."""
+def check(deadline, notes=None):
+    """Make the live tree match the admin copy. Returns (repaired, problems): lists of messages. notes (a list, if
+    given) gets what is worth saying only alongside those (which file shaped the walk)."""
     repaired, problems = [], []
+    notes = [] if notes is None else notes
     files = load_manifest()
     if files is None:
         return repaired, problems  # not installed: nothing to check against
@@ -755,6 +846,37 @@ def check(deadline):
             ancestors.setdefault("/".join(parts[:i]).lower(), "/".join(parts[:i]))
     repair_known(expected, repaired, problems)
     removed_link = [False]
+    # Where every approved file and folder is (F-4r-29). Whatever the walk would take out of the live tree is first
+    # checked against these, by place on disk, not by spelling: an approved file is never moved out, only restored.
+    places = {}
+    for rel, is_file in [(r, True) for r, _h in expected.values()] + [(r, False) for r in ancestors.values()]:
+        try:
+            places.setdefault(place_of(ROOT / rel), rel if is_file else None)
+        except Exception:
+            pass  # only if Windows can't name it at all; the canonical walk never produces another spelling anyway
+
+    def approved_at(rel):
+        """(True, approved rel or None for a folder) if rel is the place of an approved file or folder; (None, None)
+        if that can't be told (then nothing is moved)."""
+        try:
+            pl = place_of(ROOT / rel)
+        except Exception:
+            return None, None
+        return (True, places[pl]) if pl in places else (False, None)
+
+    def keep_approved(rel, what):
+        """True if rel must not be taken out (an approved place, or can't tell): then it is restored, not moved."""
+        hit, arel = approved_at(rel)
+        if hit is False:
+            return False
+        if hit is None:
+            problems.append(f"{what} `{show(rel)}`: can't tell where it is on disk, so it was left in place")
+            return True
+        problems.append(f"{what} `{show(rel)}` is another spelling of the approved `{show(arel or rel)}`: left in place, "
+                        "never moved out")
+        if arel is not None:
+            repair_known({arel.lower(): expected[arel.lower()]}, repaired, problems)
+        return True
 
     def on_link(rel):
         path = ROOT / rel
@@ -770,7 +892,7 @@ def check(deadline):
             problems.append(f"link `{show(rel)}` can't be removed ({type(e).__name__})")
 
     def on_new(rel, low):
-        if low in expected:
+        if low in expected or keep_approved(rel, "file"):
             return
         try:
             repaired.append(f"new file `{show(rel)}` " + move_aside(rel, ROOT / rel))
@@ -782,6 +904,8 @@ def check(deadline):
         keep). Else moved, outside the live tree first, so a moved flood isn't walked again. False if neither worked
         (then it is listed like any folder and its files are dealt with one by one)."""
         path = ROOT / rel
+        if keep_approved(rel, "folder"):
+            return True  # not walked under that spelling either
         try:
             os.rmdir(path)
             repaired.append(f"empty folder `{show(rel)}` removed (no approved file belongs there)")
@@ -802,6 +926,8 @@ def check(deadline):
         whole, outside the live tree, by rename (its target untouched; the link itself can be put back from
         quarantine); only if no such place takes it is the link itself removed (target untouched, named here)."""
         path = ROOT / rel
+        if keep_approved(rel, "link"):
+            return
         try:
             try:
                 target = os.readlink(path)
@@ -820,12 +946,18 @@ def check(deadline):
             problems.append(f"link `{show(rel)}` not classified in time can't be moved aside ({type(e).__name__})")
 
     where = ["."]
+    resume, note = load_resume()
+    if note:
+        notes.append(note)
     try:
-        walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_unclassified, load_resume())
+        walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_unclassified, resume)
     except OutOfTime:
+        rp = resume_path()
         problems.append(f"the check of new files didn't finish within {BUDGET_S:g}s (it was busiest at "
                         f"`{show(where[0])}`; very many files there?). Known files were checked, and new ones found so "
-                        "far were moved aside. Kyran: move big folders out of the live tree")
+                        "far were moved aside; the next call goes on where this one stopped"
+                        + (f" (kept in `{show(rp)}`, an order hint only, safe to delete)" if rp else "")
+                        + ". Kyran: move big folders out of the live tree")
     finally:
         if removed_link[0]:
             repair_known(expected, repaired, problems)  # files that sat behind a removed link
@@ -841,13 +973,16 @@ def say(text, short):
     return show(f"Effect check: {text}")[:4000], show(f"Effect check: {short}")[:500]
 
 
-def decide(mode, tool, repaired, problems):
-    """The hook output (a dict) or None. Built before anything is logged, so logging can never change it."""
+def decide(mode, tool, repaired, problems, notes=()):
+    """The hook output (a dict) or None. Built before anything is logged, so logging can never change it. notes are
+    said only alongside a repair or a problem, and never block."""
     if mode == "sync" or (not repaired and not problems):
         return None
     done = ("Protected files changed outside promote, so the change was undone: " + "; ".join(repaired) + ". "
             if repaired else "")
     stuck = ("Could not repair: " + "; ".join(problems) + ". " if problems else "")
+    if notes:
+        stuck += "Note: " + "; ".join(notes) + ". "
     tail = ("Live protected files change only through promote (edit the working copy; Kyran merges, pushes, "
             "promotes). Kyran: an edit of yours is in quarantine/.")
     short = ((f"{len(repaired)} change(s) undone. " if repaired else "")
@@ -877,16 +1012,18 @@ def main():
         ev = {}
     tool = ev.get("tool_name", "") if isinstance(ev, dict) else ""
     deadline = time.monotonic() + BUDGET_S
+    notes = []
     try:
-        repaired, problems = check(deadline)
+        repaired, problems = check(deadline, notes)
     except CantCheck as e:
         repaired, problems = [], [show(e)]
-    out = decide(mode, tool, repaired, problems)
+    out = decide(mode, tool, repaired, problems, notes)
     if out is not None:
         sys.stdout.write(json.dumps(out) + "\n")  # ASCII (json escapes the rest): can't fail on odd names
         sys.stdout.flush()
     elif mode == "sync":
-        print(show("\n".join(["repaired: " + m for m in repaired] + ["problem: " + m for m in problems]) or "clean"))
+        print(show("\n".join(["repaired: " + m for m in repaired] + ["problem: " + m for m in problems]
+                              + (["note: " + m for m in notes] if repaired or problems else [])) or "clean"))
     def write_log():
         for m in repaired:
             log("UNDONE: " + m)
