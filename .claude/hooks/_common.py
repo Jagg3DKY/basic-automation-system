@@ -17,6 +17,8 @@ PROTECTED_DIRS = {"protocols", ".claude", "rules"}
 # demand in subfolders; AGENTS.md when no CLAUDE.md is above it. .claude/ (agents, rules, settings) is a protected dir.
 PROTECTED_FILES = {"claude.md", "claude.local.md", "agents.md", "stop"}
 PROTECTED_BRANCHES = {"main", "master"}
+# What a guard is touching right now (a path), so run_hook.py can name it if the guard hangs there (F-4r-15).
+ACTIVITY = {"path": ""}
 
 
 class AnchorUnreadable(Exception):

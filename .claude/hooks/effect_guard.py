@@ -26,15 +26,15 @@ nothing); known files are checked by path before the walk, so a flood of files c
 is repaired on its own (one bad item doesn't stop the rest); the decision is printed before anything is logged, and
 logging never raises; the hashing is _sha2 (no OpenSSL).
 Usage: run_hook.py effect_guard pre|post|sync|session|prompt|subagent   (event JSON on stdin; sync = by hand)"""
-import ctypes, datetime, json, os, pathlib, re, stat, sys, time
+import collections, ctypes, datetime, json, os, pathlib, re, stat, sys, time
 from _sha2 import sha256  # built in; hashlib would load OpenSSL, which reads user-set environment (F-4r-3)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import SYSTEM_ROOT, ADMIN_DIR, ANCHOR, protected_rel  # noqa: E402
+from _common import SYSTEM_ROOT, ADMIN_DIR, ANCHOR, ACTIVITY, protected_rel  # noqa: E402
 from run_hook import is_read_only_tool  # noqa: E402
 
 ROOT = SYSTEM_ROOT
-BUDGET_S = float((ANCHOR or {}).get("budget_s", 20))
+BUDGET_S = float((ANCHOR or {}).get("budget_s", 10))  # the walk's budget; run_hook's hard_s (15) caps everything
 MAX_BYTES = 8 * 1024 * 1024  # a live protected file bigger than this (and than twice its approved size) is never read
 CHUNK = 1024 * 1024
 LINK_SCAN_MAX = 5000
@@ -88,6 +88,7 @@ def digest(data):
 
 def file_digest(path, cap):
     """Normalized hash of a file, read in chunks; None if it is bigger than cap (then it is never read)."""
+    on(path)
     with open(path, "rb") as f:
         if os.fstat(f.fileno()).st_size > cap:
             return None
@@ -100,6 +101,14 @@ def file_digest(path, cap):
             if total > cap:  # grew while reading
                 return None
             n.update(b)
+
+
+def on(path):
+    """Note what is being touched, for run_hook.py's "didn't finish" message (F-4r-15)."""
+    try:
+        ACTIVITY["path"] = show(os.path.relpath(path, ROOT) if inside_root(path) else path).replace("\\", "/")
+    except Exception:
+        pass
 
 
 def is_link(path):
@@ -116,6 +125,48 @@ def inside_root(path):
         return a == r or a.startswith(r.rstrip("\\/") + os.sep)
     except Exception:
         return True
+
+
+def norm(p):
+    return os.path.normcase(os.path.abspath(p))
+
+
+def real_is_same(p):
+    """No link (symlink, junction, mount point) anywhere on p's path: its real path is the path itself."""
+    try:
+        return os.path.normcase(os.path.realpath(p)) == norm(p)
+    except Exception:
+        return False
+
+
+def writable_place(p):
+    """A place the guard may create or write (F-4r-14): its real path is itself, and it is not, or is not inside, a
+    protected path of the live tree."""
+    if not real_is_same(p):
+        return False
+    if inside_root(p):
+        rel = os.path.relpath(p, ROOT).replace("\\", "/")
+        if rel != "." and protected_rel(rel):
+            return False
+    return True
+
+
+def final_path(fd):
+    """Where an open file really is (resolved by Windows from the handle), normalized; None if unknown."""
+    try:
+        import msvcrt
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetFinalPathNameByHandleW(ctypes.c_void_p(msvcrt.get_osfhandle(fd)), buf, 1024, 0)
+        if not 0 < n < 1024:
+            return None
+        v = buf.value
+        if v.startswith("\\\\?\\UNC\\"):
+            v = "\\\\" + v[8:]
+        elif v.startswith("\\\\?\\"):
+            v = v[4:]
+        return os.path.normcase(v)
+    except Exception:
+        return None
 
 
 def known_local_appdata():
@@ -142,21 +193,47 @@ def local_fallback():
     if not base:
         lad = known_local_appdata()
         base = os.path.join(lad, "ClaudeSystem") if lad else None
-    if not base or not os.path.isabs(base) or inside_root(base):
+    if not base or not os.path.isabs(base) or inside_root(base) or inside_root(os.path.realpath(base)):
         return None
+    if os.path.lexists(base) and not real_is_same(base):
+        return None  # a link at (or above) the fallback: it could lead anywhere, the live tree included (F-4r-14)
     return pathlib.Path(base)
 
 
 def real_dir_chain(base, *parts):
-    """base/parts as a real folder (created if missing), or None if any piece is a link or not a folder."""
+    """base/parts as a real folder (created if missing), or None if any piece is a link, not a folder, resolves
+    somewhere else, or is a protected place (F-4r-14)."""
     d = base
+    if not writable_place(d):
+        return None
     for part in parts:
         d = d / part
-        if is_link(d):
+        if is_link(d) or not writable_place(d):
             return None
         if not d.exists():
+            on(d)
             d.mkdir()
-    return d if d.is_dir() and not is_link(d) else None
+    return d if d.is_dir() and not is_link(d) and writable_place(d) else None
+
+
+def append_safely(p, text, header):
+    """Append text to file p only if it really is p (no link, no second hard link, not protected), checked again
+    on the open handle. Returns True if written."""
+    if is_link(p) or not writable_place(p):
+        return False
+    existed = os.path.lexists(p)
+    if existed and os.stat(p, follow_symlinks=False).st_nlink != 1:
+        return False
+    on(p)
+    flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
+    fd = os.open(p, flags if existed else flags | os.O_CREAT | os.O_EXCL)
+    try:
+        if final_path(fd) != norm(p) or os.fstat(fd).st_nlink != 1:
+            return False  # swapped under us; an empty file we just made stays empty (the next walk moves it aside)
+        os.write(fd, ((header if not existed else "") + text).encode("utf-8", "backslashreplace"))
+        return True
+    finally:
+        os.close(fd)
 
 
 def log(line):
@@ -165,23 +242,16 @@ def log(line):
         text = show(f"- {now():%Y-%m-%d %H:%M:%S} {line}\n")
     except Exception:
         return
-    fb = local_fallback()
-    for base, parts in ((ROOT, ("notes",)), (fb, ())):
+    header = "# Guard log\n\n*Written by the effect check (admin folder). Newest last.*\n\n"
+    for base, parts in ((ROOT, ("notes",)), (local_fallback(), ())):
         try:
             if base is None:
                 continue
-            d = real_dir_chain(base, *parts) if parts else (base.mkdir(parents=True, exist_ok=True) or base)
-            if d is None:
-                continue
-            p = d / "guard-log.md"
-            if is_link(p):
-                continue
-            new = not p.exists()
-            with open(p, "a", encoding="utf-8", errors="backslashreplace") as f:
-                if new:
-                    f.write("# Guard log\n\n*Written by the effect check (admin folder). Newest last.*\n\n")
-                f.write(text)
-            return
+            if not parts and not base.exists():
+                base.mkdir(parents=True)
+            d = real_dir_chain(base, *parts)
+            if d is not None and append_safely(d / "guard-log.md", text, header):
+                return
         except Exception:
             continue
 
@@ -204,7 +274,11 @@ def quarantine_move(rel, path):
             d = real_dir_chain(base, "quarantine", day)
             if d is None:
                 continue
+            on(path)
             os.rename(path, d / name)
+            if not real_is_same(d / name) or not writable_place(d / name):
+                os.rename(d / name, path)  # the folder was swapped for a link mid-way: put it back, try elsewhere
+                continue
             return (d / name).relative_to(ROOT).as_posix() if base == ROOT else str(d / name)
         except (OSError, ValueError):
             continue
@@ -248,6 +322,7 @@ def load_manifest():
     if ADMIN_DIR is None:
         return None
     try:
+        on(ADMIN_DIR / "manifest.json")
         m = json.loads((ADMIN_DIR / "manifest.json").read_bytes())
         files = m["files"]
         if not isinstance(files, dict):
@@ -264,6 +339,7 @@ def load_manifest():
 
 def approved_bytes(rel, h):
     try:
+        on(ADMIN_DIR / "approved" / rel)
         data = (ADMIN_DIR / "approved" / rel).read_bytes()
     except OSError as e:
         raise CantCheck(f"admin copy of `{rel}` unreadable ({type(e).__name__})")
@@ -299,39 +375,45 @@ def link_reaches_protected(path, deadline):
     return False
 
 
-def walk(ancestors, deadline, problems, where):
-    """Regular protected files in the live tree {lower rel: rel}, and links that must go [rel].
-    where[0] holds the folder being listed, for the out-of-time message."""
-    found, links, stack = {}, [], [""]
-    while stack:
+def walk(ancestors, deadline, problems, where, on_new, on_link):
+    """Visit the whole live tree (links not followed). Each protected file is passed to on_new(rel, low) and each link
+    that must go to on_link(rel) as soon as it is seen, so a walk that runs out of time has still dealt with what it
+    found (F-4r-16). Order: the root, then every protected folder (protocols/, rules/, .claude/, at any depth) before
+    any other folder; other folders level by level (shallow first). A flood of files can then only hide protected
+    files placed inside the flood itself, or deeper than it. where[0] holds the folder being listed, for the
+    out-of-time message."""
+    hot, cold = [], collections.deque([""])
+    while hot or cold:
         if time.monotonic() > deadline:
             raise OutOfTime()
-        rel_d = stack.pop()
+        rel_d = hot.pop() if hot else cold.popleft()
         where[0] = rel_d or "."
+        on(ROOT / rel_d if rel_d else ROOT)
         try:
             entries = list(os.scandir(ROOT / rel_d if rel_d else ROOT))
         except OSError as e:
             if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
                 problems.append(f"can't list `{show(rel_d or '.')}` ({type(e).__name__})")
             continue
-        for e in entries:
+        for i, e in enumerate(entries):
+            if i % 1000 == 999 and time.monotonic() > deadline:
+                raise OutOfTime()
             rel = f"{rel_d}/{e.name}" if rel_d else e.name
             low = rel.lower()
             if low == ".git":
                 continue  # git's own folder at the root only; Claude Code loads nothing from it
             if is_link(e.path):
                 if protected_rel(rel) or low in ancestors or link_reaches_protected(e.path, deadline):
-                    links.append(rel)
+                    on_link(rel)
                 continue
             try:
                 is_dir = e.is_dir(follow_symlinks=False)
             except OSError:
                 is_dir = False
             if is_dir:
-                stack.append(rel)
+                (hot if protected_rel(rel) else cold).append(rel)
             elif protected_rel(rel) and low != "stop":
-                found[low] = rel
-    return found, links
+                on_new(rel, low)
 
 
 # ---------- repairs ----------
@@ -438,33 +520,39 @@ def check(deadline):
         parts = low.split("/")
         ancestors.update("/".join(parts[:i]) for i in range(1, len(parts)))
     repair_known(expected, repaired, problems)
+    removed_link = [False]
+
+    def on_link(rel):
+        path = ROOT / rel
+        try:
+            try:
+                target = os.readlink(path)
+            except OSError:
+                target = "?"
+            unlink_link(path)
+            removed_link[0] = True
+            repaired.append(f"link `{show(rel)}` -> `{show(target)}` removed (its target was not touched)")
+        except Exception as e:
+            problems.append(f"link `{show(rel)}` can't be removed ({type(e).__name__})")
+
+    def on_new(rel, low):
+        if low in expected:
+            return
+        try:
+            repaired.append(f"new file `{show(rel)}` " + move_aside(rel, ROOT / rel))
+        except Exception as e:
+            problems.append(f"new file `{show(rel)}` can't be removed ({type(e).__name__})")
+
     where = ["."]
     try:
-        found, links = walk(ancestors, deadline, problems, where)
-        for rel in links:
-            path = ROOT / rel
-            try:
-                try:
-                    target = os.readlink(path)
-                except OSError:
-                    target = "?"
-                unlink_link(path)
-                repaired.append(f"link `{show(rel)}` -> `{show(target)}` removed (its target was not touched)")
-            except Exception as e:
-                problems.append(f"link `{show(rel)}` can't be removed ({type(e).__name__})")
-        if links:
-            repair_known(expected, repaired, problems)
-            found, _ = walk(ancestors, deadline, problems, where)
-        for low, rel in sorted(found.items()):
-            if low in expected:
-                continue
-            try:
-                repaired.append(f"new file `{show(rel)}` " + move_aside(rel, ROOT / rel))
-            except Exception as e:
-                problems.append(f"new file `{show(rel)}` can't be removed ({type(e).__name__})")
+        walk(ancestors, deadline, problems, where, on_new, on_link)
     except OutOfTime:
         problems.append(f"the check of new files didn't finish within {BUDGET_S:g}s (it was listing `{show(where[0])}`; "
-                        "very many files there?). Known files were checked. Kyran: move big folders out of the live tree")
+                        "very many files there?). Known files were checked, and new ones found so far were moved aside. "
+                        "Kyran: move big folders out of the live tree")
+    finally:
+        if removed_link[0]:
+            repair_known(expected, repaired, problems)  # files that sat behind a removed link
     return repaired, problems
 
 
@@ -523,10 +611,15 @@ def main():
         sys.stdout.flush()
     elif mode == "sync":
         print(show("\n".join(["repaired: " + m for m in repaired] + ["problem: " + m for m in problems]) or "clean"))
-    for m in repaired:
-        log("UNDONE: " + m)
-    for m in problems:
-        log("CAN'T REPAIR: " + m)
+    def write_log():
+        for m in repaired:
+            log("UNDONE: " + m)
+        for m in problems:
+            log("CAN'T REPAIR: " + m)
+    import threading
+    t = threading.Thread(target=write_log, daemon=True)  # a held log file must not hold up the hook (F-4r-15)
+    t.start()
+    t.join(3.0)
     sys.exit(0)
 
 

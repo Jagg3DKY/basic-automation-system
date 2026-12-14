@@ -78,7 +78,52 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "*",
+        "matcher": "^(?:Agent|AskUserQuestion|BashOutput|EnterPlanMode|ExitPlanMode|Glob|Grep|KillBash|KillShell|LS|ListMcpResourcesTool|NotebookRead|Read|ReadMcpResourceTool|SendMessage|Task|TaskGet|TaskList|TaskOutput|TaskStop|TodoRead|TodoWrite|ToolSearch|WebFetch|WebSearch)$|^mcp__(?:.*__)?(?:[Nn][Oo][Tt][Ii][Oo][Nn]-)?(?:[Cc][Ll][Aa][Uu][Dd][Ee]_[Aa][Ii]_)?(?:[Gg][Ee][Tt]|[Ll][Ii][Ss][Tt]|[Ss][Ee][Aa][Rr][Cc][Hh]|[Rr][Ee][Aa][Dd]|[Ff][Ee][Tt][Cc][Hh]|[Qq][Uu][Ee][Rr][Yy]|[Ll][Oo][Oo][Kk][Uu][Pp]|[Ff][Ii][Nn][Dd]|[Vv][Ii][Ee][Ww]|[Dd][Ee][Ss][Cc][Rr][Ii][Bb][Ee])(?:(?!__).)*$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "stop_guard"
+            ],
+            "timeout": 60,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "payment_guard"
+            ],
+            "timeout": 60,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "effect_guard",
+              "pre"
+            ],
+            "timeout": 60,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "^(?!(?:^(?:Agent|AskUserQuestion|BashOutput|EnterPlanMode|ExitPlanMode|Glob|Grep|KillBash|KillShell|LS|ListMcpResourcesTool|NotebookRead|Read|ReadMcpResourceTool|SendMessage|Task|TaskGet|TaskList|TaskOutput|TaskStop|TodoRead|TodoWrite|ToolSearch|WebFetch|WebSearch)$|^mcp__(?:.*__)?(?:[Nn][Oo][Tt][Ii][Oo][Nn]-)?(?:[Cc][Ll][Aa][Uu][Dd][Ee]_[Aa][Ii]_)?(?:[Gg][Ee][Tt]|[Ll][Ii][Ss][Tt]|[Ss][Ee][Aa][Rr][Cc][Hh]|[Rr][Ee][Aa][Dd]|[Ff][Ee][Tt][Cc][Hh]|[Qq][Uu][Ee][Rr][Yy]|[Ll][Oo][Oo][Kk][Uu][Pp]|[Ff][Ii][Nn][Dd]|[Vv][Ii][Ee][Ww]|[Dd][Ee][Ss][Cc][Rr][Ii][Bb][Ee])(?:(?!__).)*$)).*$",
         "hooks": [
           {
             "type": "command",
@@ -123,7 +168,25 @@
         ]
       },
       {
-        "matcher": "mcp__.*[Cc]alendar.*",
+        "matcher": "^(?=mcp__.*[Cc]alendar.*)(?:^(?:Agent|AskUserQuestion|BashOutput|EnterPlanMode|ExitPlanMode|Glob|Grep|KillBash|KillShell|LS|ListMcpResourcesTool|NotebookRead|Read|ReadMcpResourceTool|SendMessage|Task|TaskGet|TaskList|TaskOutput|TaskStop|TodoRead|TodoWrite|ToolSearch|WebFetch|WebSearch)$|^mcp__(?:.*__)?(?:[Nn][Oo][Tt][Ii][Oo][Nn]-)?(?:[Cc][Ll][Aa][Uu][Dd][Ee]_[Aa][Ii]_)?(?:[Gg][Ee][Tt]|[Ll][Ii][Ss][Tt]|[Ss][Ee][Aa][Rr][Cc][Hh]|[Rr][Ee][Aa][Dd]|[Ff][Ee][Tt][Cc][Hh]|[Qq][Uu][Ee][Rr][Yy]|[Ll][Oo][Oo][Kk][Uu][Pp]|[Ff][Ii][Nn][Dd]|[Vv][Ii][Ee][Ww]|[Dd][Ee][Ss][Cc][Rr][Ii][Bb][Ee])(?:(?!__).)*$)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "calendar_guard"
+            ],
+            "timeout": 60,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "^(?=mcp__.*[Cc]alendar.*)(?!(?:^(?:Agent|AskUserQuestion|BashOutput|EnterPlanMode|ExitPlanMode|Glob|Grep|KillBash|KillShell|LS|ListMcpResourcesTool|NotebookRead|Read|ReadMcpResourceTool|SendMessage|Task|TaskGet|TaskList|TaskOutput|TaskStop|TodoRead|TodoWrite|ToolSearch|WebFetch|WebSearch)$|^mcp__(?:.*__)?(?:[Nn][Oo][Tt][Ii][Oo][Nn]-)?(?:[Cc][Ll][Aa][Uu][Dd][Ee]_[Aa][Ii]_)?(?:[Gg][Ee][Tt]|[Ll][Ii][Ss][Tt]|[Ss][Ee][Aa][Rr][Cc][Hh]|[Rr][Ee][Aa][Dd]|[Ff][Ee][Tt][Cc][Hh]|[Qq][Uu][Ee][Rr][Yy]|[Ll][Oo][Oo][Kk][Uu][Pp]|[Ff][Ii][Nn][Dd]|[Vv][Ii][Ee][Ww]|[Dd][Ee][Ss][Cc][Rr][Ii][Bb][Ee])(?:(?!__).)*$))",
         "hooks": [
           {
             "type": "command",
@@ -141,7 +204,25 @@
         ]
       },
       {
-        "matcher": "mcp__.*[Nn]otion.*",
+        "matcher": "^(?=mcp__.*[Nn]otion.*)(?:^(?:Agent|AskUserQuestion|BashOutput|EnterPlanMode|ExitPlanMode|Glob|Grep|KillBash|KillShell|LS|ListMcpResourcesTool|NotebookRead|Read|ReadMcpResourceTool|SendMessage|Task|TaskGet|TaskList|TaskOutput|TaskStop|TodoRead|TodoWrite|ToolSearch|WebFetch|WebSearch)$|^mcp__(?:.*__)?(?:[Nn][Oo][Tt][Ii][Oo][Nn]-)?(?:[Cc][Ll][Aa][Uu][Dd][Ee]_[Aa][Ii]_)?(?:[Gg][Ee][Tt]|[Ll][Ii][Ss][Tt]|[Ss][Ee][Aa][Rr][Cc][Hh]|[Rr][Ee][Aa][Dd]|[Ff][Ee][Tt][Cc][Hh]|[Qq][Uu][Ee][Rr][Yy]|[Ll][Oo][Oo][Kk][Uu][Pp]|[Ff][Ii][Nn][Dd]|[Vv][Ii][Ee][Ww]|[Dd][Ee][Ss][Cc][Rr][Ii][Bb][Ee])(?:(?!__).)*$)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "notion_guard"
+            ],
+            "timeout": 60,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "^(?=mcp__.*[Nn]otion.*)(?!(?:^(?:Agent|AskUserQuestion|BashOutput|EnterPlanMode|ExitPlanMode|Glob|Grep|KillBash|KillShell|LS|ListMcpResourcesTool|NotebookRead|Read|ReadMcpResourceTool|SendMessage|Task|TaskGet|TaskList|TaskOutput|TaskStop|TodoRead|TodoWrite|ToolSearch|WebFetch|WebSearch)$|^mcp__(?:.*__)?(?:[Nn][Oo][Tt][Ii][Oo][Nn]-)?(?:[Cc][Ll][Aa][Uu][Dd][Ee]_[Aa][Ii]_)?(?:[Gg][Ee][Tt]|[Ll][Ii][Ss][Tt]|[Ss][Ee][Aa][Rr][Cc][Hh]|[Rr][Ee][Aa][Dd]|[Ff][Ee][Tt][Cc][Hh]|[Qq][Uu][Ee][Rr][Yy]|[Ll][Oo][Oo][Kk][Uu][Pp]|[Ff][Ii][Nn][Dd]|[Vv][Ii][Ee][Ww]|[Dd][Ee][Ss][Cc][Rr][Ii][Bb][Ee])(?:(?!__).)*$))",
         "hooks": [
           {
             "type": "command",
