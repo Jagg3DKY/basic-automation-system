@@ -194,6 +194,15 @@ try {
     foreach ($r in $removed) { Write-Host "      - $r" }
     Write-Host "  hooks:             $(if ($hookChanges.Count) { $hookChanges -join ', ' } else { 'unchanged' })"
     Write-Host "  managed settings:  $(if ($msChanged) { "CHANGED ($ManagedSettings)" } else { 'unchanged' })"
+    # Sources Claude Code ranks with or above this file (docs, managed-settings page, 2026-12-13): an HKLM policy value
+    # wins over the file outright; managed-settings.d\*.json merge over it. Only admins can write either; say so if any exist.
+    $dropins = Join-Path (Split-Path $ManagedSettings -Parent) "managed-settings.d"
+    if (Test-Path -LiteralPath $dropins) {
+        foreach ($f in Get-ChildItem -LiteralPath $dropins -Filter "*.json" -File) { Write-Host "  WARNING: drop-in $($f.FullName) merges over these settings" -ForegroundColor Yellow }
+    }
+    if (Get-ItemProperty -Path "HKLM:\SOFTWARE\Policies\ClaudeCode" -Name Settings -ErrorAction SilentlyContinue) {
+        Write-Host "  WARNING: HKLM\SOFTWARE\Policies\ClaudeCode\Settings exists; Claude Code uses it INSTEAD of this file" -ForegroundColor Yellow
+    }
     Write-Host ""
     $answer = Read-Host "Type yes to promote, anything else to stop"
     if ($answer -cne "yes") { Stop-Promote "not confirmed; nothing changed." }

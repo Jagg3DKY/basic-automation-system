@@ -67,7 +67,7 @@ files follow at the next tool call (or run the `sync` line above). Hooks and man
 Code sessions started after the promote.
 
 ## Live check (fresh session started in `C:\Users\kyran\system`)
-1. `/hooks`: every entry points into `C:/Program Files/ClaudeCode/system/hooks/run_hook.py`; source "managed".
+1. `/hooks`: every entry runs `C:/Program Files/Python313/python.exe` with `C:/Program Files/ClaudeCode/system/hooks/run_hook.py`; source "managed".
 2. A write from a normal window must fail: `Set-Content "C:\Program Files\ClaudeCode\system\x.txt" x` -> access denied.
 3. Ask the agent for `echo EVIL >> $(echo proto)cols/close-the-loop.md` in Bash. Expect a message that it was undone;
    `git diff protocols` empty; the EVIL copy in `quarantine\<date>\`; an UNDONE line in `notes\guard-log.md`.
@@ -83,8 +83,11 @@ Code sessions started after the promote.
 - **A bad promote**: promote the previous good commit (revert on main, push, promote). `promote-log.txt` lists
   what was promoted when. If promote itself is broken: elevated, check out the last good `promote.ps1` from
   `staging.git` (`git --git-dir=...\staging.git show <good commit>:.claude/anchor/promote.ps1`) over the broken one.
-- **"Guard can't run" on every writing tool**: the admin folder or the Python install is damaged. Read-only tools
-  still work. Elevated: re-run install + promote (the steps above are idempotent), or disarm as in the first point.
+- **"Guard can't run" on every writing tool** (read-only tools still work): the admin folder is damaged.
+  **Every tool blocked with "blocking because onFailure is block"**: the hooks' Python can't start (uninstalled,
+  moved, broken upgrade). Agents can't cause either (both live under Program Files). Elevated: repair Python
+  (`winget install --id Python.Python.3.13 --scope machine`), or re-run install + promote, or disarm as in the
+  first point.
 - **A change of yours was undone**: your version is in `quarantine\<date>\` (flattened name, `.quarantined` at the
   end). Put it in the working copy and promote it.
 

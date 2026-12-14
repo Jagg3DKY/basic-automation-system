@@ -10,11 +10,7 @@
     "ENV": "",
     "SHELLOPTS": "",
     "BASHOPTS": "",
-    "BASH_FUNC_exit%%": "",
-    "BASH_FUNC_[%%": "",
-    "CLAUDE_CODE_SHELL_PREFIX": "",
-    "CLAUDE_CODE_SHELL": "{{BASH}}",
-    "CLAUDE_CODE_GIT_BASH_PATH": "{{BASH}}"
+    "CLAUDE_CODE_SHELL_PREFIX": ""
   },
   "hooks": {
     "PreToolUse": [
@@ -23,18 +19,43 @@
         "hooks": [
           {
             "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "stop_guard"
+            ],
             "timeout": 60,
-            "command": "\"{{PYTHON}}\" -I -S -B \"{{ADMIN}}/hooks/run_hook.py\" stop_guard || { [ -f \"{{PYTHON}}\" ] && [ -f \"{{ADMIN}}/hooks/run_hook.py\" ] && exit 2; exit 0; }"
+            "onFailure": "block"
           },
           {
             "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "payment_guard"
+            ],
             "timeout": 60,
-            "command": "\"{{PYTHON}}\" -I -S -B \"{{ADMIN}}/hooks/run_hook.py\" payment_guard || { [ -f \"{{PYTHON}}\" ] && [ -f \"{{ADMIN}}/hooks/run_hook.py\" ] && exit 2; exit 0; }"
+            "onFailure": "block"
           },
           {
             "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "effect_guard",
+              "pre"
+            ],
             "timeout": 60,
-            "command": "\"{{PYTHON}}\" -I -S -B \"{{ADMIN}}/hooks/run_hook.py\" effect_guard pre || { [ -f \"{{PYTHON}}\" ] && [ -f \"{{ADMIN}}/hooks/run_hook.py\" ] && exit 2; exit 0; }"
+            "onFailure": "block"
           }
         ]
       },
@@ -43,8 +64,16 @@
         "hooks": [
           {
             "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "calendar_guard"
+            ],
             "timeout": 60,
-            "command": "\"{{PYTHON}}\" -I -S -B \"{{ADMIN}}/hooks/run_hook.py\" calendar_guard || { [ -f \"{{PYTHON}}\" ] && [ -f \"{{ADMIN}}/hooks/run_hook.py\" ] && exit 2; exit 0; }"
+            "onFailure": "block"
           }
         ]
       },
@@ -53,8 +82,16 @@
         "hooks": [
           {
             "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "notion_guard"
+            ],
             "timeout": 60,
-            "command": "\"{{PYTHON}}\" -I -S -B \"{{ADMIN}}/hooks/run_hook.py\" notion_guard || { [ -f \"{{PYTHON}}\" ] && [ -f \"{{ADMIN}}/hooks/run_hook.py\" ] && exit 2; exit 0; }"
+            "onFailure": "block"
           }
         ]
       },
@@ -63,8 +100,16 @@
         "hooks": [
           {
             "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "protect_protocols"
+            ],
             "timeout": 60,
-            "command": "\"{{PYTHON}}\" -I -S -B \"{{ADMIN}}/hooks/run_hook.py\" protect_protocols || { [ -f \"{{PYTHON}}\" ] && [ -f \"{{ADMIN}}/hooks/run_hook.py\" ] && exit 2; exit 0; }"
+            "onFailure": "block"
           }
         ]
       },
@@ -73,8 +118,16 @@
         "hooks": [
           {
             "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "shell_guard"
+            ],
             "timeout": 60,
-            "command": "\"{{PYTHON}}\" -I -S -B \"{{ADMIN}}/hooks/run_hook.py\" shell_guard || { [ -f \"{{PYTHON}}\" ] && [ -f \"{{ADMIN}}/hooks/run_hook.py\" ] && exit 2; exit 0; }"
+            "onFailure": "block"
           }
         ]
       }
@@ -85,8 +138,17 @@
         "hooks": [
           {
             "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "effect_guard",
+              "post"
+            ],
             "timeout": 60,
-            "command": "\"{{PYTHON}}\" -I -S -B \"{{ADMIN}}/hooks/run_hook.py\" effect_guard post || { [ -f \"{{PYTHON}}\" ] && [ -f \"{{ADMIN}}/hooks/run_hook.py\" ] && exit 2; exit 0; }"
+            "onFailure": "block"
           }
         ]
       }
