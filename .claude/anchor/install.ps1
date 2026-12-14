@@ -1,4 +1,4 @@
-<#
+﻿<#
 install.ps1 (step 4R): one-time setup of the admin folder. Kyran runs it by hand, elevated, from the copy that was
 checked out of GitHub's main into the admin folder (see INSTALL.md), never from the live tree or a working copy.
 
@@ -32,7 +32,26 @@ function Stop-Install([string]$why) { Write-Host "INSTALL STOPPED: $why" -Foregr
 
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Stop-Install "not elevated. Follow INSTALL.md step 3 (an elevated Windows PowerShell started by full path) and run it again."
+    Stop-Install "not elevated. Open the administrator window as INSTALL.md shows (in the administrator account's own session) and run it again."
+}
+# --- 0c. only in the administrator account's own Windows session (F-4r-21) ---
+# Elevated from the everyday account's desktop (Win+R, "Run as administrator", Ctrl+Shift+Enter), this window is fed
+# by that desktop's clipboard and Run box, which any agent process running there can rewrite. In the administrator
+# account's own session (Switch user) the desktop, clipboard and Run box are the administrator's. Whose desktop this
+# is: the owner of Explorer in this process's session.
+function Get-DesktopOwners {
+    $sessionId = (Get-Process -Id $PID).SessionId
+    $owners = @()
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$sessionId" -ErrorAction SilentlyContinue)) {
+        $o = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+        if ($o -and $o.ReturnValue -eq 0 -and $o.Sid) { $owners += "$($o.Sid)" }
+    }
+    return @($owners | Select-Object -Unique)
+}
+$mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$deskOwners = @(Get-DesktopOwners)
+if ($deskOwners.Count -eq 0 -or @($deskOwners | Where-Object { $_ -ne $mySid }).Count) {
+    Stop-Install "this window runs on another account's desktop. Install only in the administrator account's own session: Switch user, sign in as the administrator account, open the administrator window there (INSTALL.md)."
 }
 foreach ($exe in $Python, $Git, $Bash) {
     if (-not (Test-Path -LiteralPath $exe)) { Stop-Install "$exe not found." }

@@ -1,9 +1,10 @@
-<#
+﻿<#
 promote.ps1 (step 4R): makes a pushed, reviewed commit of origin/main the one that runs.
 
 Lives in the admin folder (C:\Program Files\ClaudeCode\system\promote.ps1) and refuses to run from anywhere else:
 if it lived where an agent can write, an agent could change what Kyran runs elevated.
-Kyran runs it elevated, after merging and pushing:
+Kyran runs it elevated, after merging and pushing, only in the administrator account's own Windows session (Switch
+user; INSTALL.md), never from the everyday account's desktop (it refuses there: F-4r-21):
     & "C:\Program Files\ClaudeCode\system\promote.ps1" -Commit <full commit hash of origin/main>
 
 What it does:
@@ -24,7 +25,10 @@ param(
     [Parameter(Mandatory = $true)][string]$Commit,
     [string]$AdminDir = "C:\Program Files\ClaudeCode\system",
     [string]$ManagedSettings = "C:\Program Files\ClaudeCode\managed-settings.json",
-    [switch]$AllowUserWritableAdminDirForTests
+    [switch]$AllowUserWritableAdminDirForTests,
+    # Tests only: stand in for the desktop owner's SID, to show the refusal below (anyone able to pass parameters to
+    # this script already runs code as the administrator, so it opens nothing).
+    [string]$DesktopOwnerSidForTests = ""
 )
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2
@@ -41,8 +45,10 @@ $env:PSModulePath = "$PSHOME\Modules"
 # Everything this script prints passes through here: commit messages, file names and diffs come from the repo, and a
 # control character (ESC, CSI, BEL) or a bidi override in them could redraw or hide lines of the summary Kyran reads
 # before typing yes (F-4r-17). Each one is shown as a visible <U+XXXX> marker instead. Tab stays.
+# The class is written in escapes only and the file is ASCII with a UTF-8 BOM, so Windows PowerShell 5.1 (which
+# reads a BOM-less script as the ANSI code page) and PowerShell 7 read the same characters (F-4r-22).
 function Protect-Text([string]$text) {
-    return [regex]::Replace($text, "[\x00-\x08\x0B-\x1F\x7F-\x9F‎‏‪-‮⁦-⁩]",
+    return [regex]::Replace($text, "[\x00-\x08\x0B-\x1F\x7F-\x9F\u200E\u200F\u202A-\u202E\u2066-\u2069]",
         { param($m) "<U+{0:X4}>" -f [int][char]$m.Value })
 }
 function Write-Host {
@@ -106,6 +112,29 @@ function Get-WriteHolders([string]$path) {
     }
     return $bad
 }
+
+# --- 0c. only in the administrator account's own Windows session (F-4r-21) ---
+# Elevated from the everyday account's desktop (Win+R, "Run as administrator", Ctrl+Shift+Enter), this window is fed
+# by that desktop's clipboard and Run box, which any agent process running there can rewrite. In the administrator
+# account's own session (Switch user) the desktop, clipboard and Run box are the administrator's. Whose desktop this
+# is: the owner of Explorer in this process's session.
+function Get-DesktopOwners {
+    $sessionId = (Get-Process -Id $PID).SessionId
+    $owners = @()
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$sessionId" -ErrorAction SilentlyContinue)) {
+        $o = Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid -ErrorAction SilentlyContinue
+        if ($o -and $o.ReturnValue -eq 0 -and $o.Sid) { $owners += "$($o.Sid)" }
+    }
+    return @($owners | Select-Object -Unique)
+}
+$mySid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$deskOwners = @(if ($DesktopOwnerSidForTests) { $DesktopOwnerSidForTests } else { Get-DesktopOwners })
+if ($deskOwners.Count -eq 0 -or @($deskOwners | Where-Object { $_ -ne $mySid }).Count) {
+    Stop-Promote ("this window runs on another account's desktop (desktop owner: " + $(if ($deskOwners.Count) { $deskOwners -join ", " } else { "unknown" }) +
+        "; this window: $mySid). Run promote only in the administrator account's own session: Switch user, sign in as " +
+        "the administrator account, open the administrator window there (INSTALL.md), and type the command there.")
+}
+Write-Host "  session: the administrator account's own desktop ($([Security.Principal.WindowsIdentity]::GetCurrent().Name))"
 
 # --- 0a. this elevated process must not have loaded code the user account (and so any agent) can plant (F-4r-6) ---
 # Profiler and OpenSSL variables load a DLL into a process; a module folder in Documents is searched before Windows'
