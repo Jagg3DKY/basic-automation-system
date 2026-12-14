@@ -46,7 +46,7 @@ SID = my_sid()
 
 
 class Box:
-    def __init__(self, git=False, budget=None, seed=None, hooks_from=HERE):
+    def __init__(self, git=False, budget=None, seed=None, hooks_from=HERE, hard=None):
         self.base = pathlib.Path(tempfile.mkdtemp(prefix="anchor-"))
         self.home = self.base / "home"
         self.root = self.home / "system"
@@ -77,6 +77,8 @@ class Box:
         cfg = {"live_root": str(self.root), "fallback_dir": str(self.base / "fallback")}
         if budget is not None:
             cfg["budget_s"] = budget
+        if hard is not None:
+            cfg["hard_s"] = hard
         (self.admin / "anchor.json").write_text(json.dumps(cfg), encoding="utf-8")
 
     # --- admin folder read-only, like the real one ---
@@ -212,6 +214,30 @@ h = k.CreateFileW(sys.argv[1], 0x80000000, 0, None, 3, 0x80, None)  # GENERIC_RE
 print('locked' if h and h != wintypes.HANDLE(-1).value else 'failed', flush=True)
 time.sleep(float(sys.argv[2]))
 """
+
+
+OPLOCK = r"""
+import ctypes, sys, time
+from ctypes import wintypes as w
+k = ctypes.WinDLL("kernel32", use_last_error=True)
+k.CreateFileW.restype = w.HANDLE
+k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE]
+k.DeviceIoControl.argtypes = [w.HANDLE, w.DWORD, w.LPVOID, w.DWORD, w.LPVOID, w.DWORD, w.LPVOID, w.LPVOID]
+class OV(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_void_p), ("b", ctypes.c_void_p), ("o", w.DWORD), ("oh", w.DWORD), ("e", w.HANDLE)]
+h = k.CreateFileW(sys.argv[1], 0x80000000, 7, None, 3, 0x40000000, None)
+ov = OV(); ov.e = k.CreateEventW(None, True, False, None)
+ok = k.DeviceIoControl(h, 0x00090000, None, 0, None, 0, None, ctypes.byref(ov))  # FSCTL_REQUEST_OPLOCK_LEVEL_1
+print("granted" if (not ok and ctypes.get_last_error() == 997) else "failed", flush=True)
+time.sleep(float(sys.argv[2]))
+"""
+
+
+def oplock_file(path, seconds=60):
+    """Hold a level-1 oplock on path and never acknowledge the break (the Checker's F-4r-15 probe): any other open
+    of the file waits until this process ends. Needs only read access."""
+    p = subprocess.Popen([sys.executable, "-c", OPLOCK, str(path), str(seconds)], stdout=subprocess.PIPE, text=True)
+    return p, p.stdout.readline().strip() == "granted"
 
 
 def lock_file(path, seconds=30):

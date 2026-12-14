@@ -329,6 +329,35 @@ def claude_local_md_and_agents_md_are_promoted_as_protected_files(w):
     return "CLAUDE.local.md" in m["files"] and "projects/p/AGENTS.md" in m["files"], out[-300:]
 
 
+# ---------------- fix round 3 (Checker pass 2: F-4r-17, F-4r-19) ----------------
+
+@test
+def summary_shows_no_terminal_escape_sequences(w):
+    code, out = w.promote(main_sha(w))
+    if code:
+        return False, out[-300:]
+    w.write(".claude/hooks/stop_guard.py", (HERE / "stop_guard.py").read_text(encoding="utf-8") + "\n# \x1b[8mhidden\x1b[0m\n")
+    w.write("notes/n.md", "bell \x07 and \x1b]0;title\x07\n")
+    git(w.dev, "add", "-A")
+    git(w.dev, "commit", "-q", "-m", "fine\x1b[2K\x1b[1Ahidden")
+    git(w.dev, "push", "-q", str(w.origin), "HEAD:main")
+    code, out = w.promote(main_sha(w), answer="no")
+    bad = [c for c in ("\x1b", "\x07", "\x9b") if c in out]
+    return not bad and "hidden" in out, f"control chars in output: {bad}"
+
+
+@test
+def user_module_check_sees_documents_even_when_the_path_was_reset(w):
+    docs = subprocess.run(["powershell.exe", "-NoProfile", "-Command",
+                           "[Environment]::GetFolderPath('MyDocuments') + '\\WindowsPowerShell\\Modules'"],
+                          capture_output=True, text=True).stdout.strip()
+    pshome = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "$PSHOME"], capture_output=True, text=True).stdout.strip()
+    env = dict(os.environ, PSModulePath=pshome + "\\Modules")
+    code, out = w.promote(main_sha(w), answer="no", env=env)
+    flat = " ".join(out.split())
+    return "user module folders checked:" in flat and docs.lower() in flat.lower(), flat[-500:]
+
+
 if __name__ == "__main__":
     failed = 0
     for fn in RESULTS:
@@ -343,3 +372,4 @@ if __name__ == "__main__":
         print(f"{'PASS' if ok else 'FAIL'}  {fn.__name__}  {'' if ok else detail}", flush=True)
     print(f"\n{len(RESULTS) - failed}/{len(RESULTS)} passed")
     sys.exit(1 if failed else 0)
+

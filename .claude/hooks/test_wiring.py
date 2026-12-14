@@ -26,12 +26,27 @@ def render(admin, python=sys.executable):
     return json.loads(text)
 
 
+def matches(m, tool):
+    """How Claude Code applies a matcher: "*" or empty is every tool; letters, digits, _ and | only is a list of exact
+    names; anything else is a regex searched in the name (not anchored). The template anchors its own regexes, so
+    "searched" and "whole name" agree for them."""
+    if m in ("*", ""):
+        return True
+    if re.fullmatch(r"[A-Za-z0-9_|]+", m):
+        return tool in m.split("|")
+    return re.search(m, tool) is not None
+
+
+def is_read_group(g):
+    return all(h.get("onFailure") == "continue" for h in g["hooks"])
+
+
 def commands(ms, event, tool):
     """argv of every hook Claude Code would run for this tool (exec form: command + args, no shell)."""
     out = []
     for grp in ms["hooks"].get(event, []):
         m = grp.get("matcher", "*")
-        if m == "*" or re.fullmatch(m, tool):
+        if matches(m, tool):
             out += [[h["command"], *h["args"]] for h in grp["hooks"]]
     return out
 
@@ -96,22 +111,78 @@ with Box() as box:
            all(h.get("args") and h["args"][:3] == ["-I", "-S", "-B"]
                and h["args"][3] == (box.admin / "hooks/run_hook.py").as_posix()
                and (box.admin / "hooks" / f"{h['args'][4]}.py").is_file() for h in hooks), f"{names}")
-    tool_hooks = [h for ev in ("PreToolUse", "PostToolUse") for g in ms["hooks"][ev] for h in g["hooks"]]
+    tool_hooks = [h for ev in ("PreToolUse", "PostToolUse") for g in ms["hooks"][ev] if not is_read_group(g)
+                  for h in g["hooks"]]
+    read_groups = [g for g in ms["hooks"]["PreToolUse"] if is_read_group(g)]
     start_hooks = {ev: [h["args"][4:] for g in ms["hooks"].get(ev, []) for h in g["hooks"]]
                    for ev in ("SessionStart", "UserPromptSubmit", "SubagentStart")}
-    expect("tool hooks block on failure; session/prompt/subagent hooks run the effect check and never block",
-           all(h.get("onFailure") == "block" for h in tool_hooks)
+    expect("tool hooks block on failure (PreToolUse groups for read-only tools excepted: the next test); "
+           "session/prompt/subagent hooks run the effect check and never block",
+           all(h.get("onFailure") == "block" for h in tool_hooks) and len(read_groups) >= 1
            and all(h.get("onFailure") == "continue" for ev in start_hooks for g in ms["hooks"][ev] for h in g["hooks"])
            and start_hooks == {"SessionStart": [["effect_guard", "session"]], "UserPromptSubmit": [["effect_guard", "prompt"]],
                                "SubagentStart": [["effect_guard", "subagent"]]}, f"{start_hooks}")
-    expect("hook timeout (60 s) is above the effect check's own budget (20 s)",
+    expect("hook timeout (60 s) is above the effect check's walk budget (10 s) and hard limit (15 s)",
            all(h.get("timeout", 600) >= 30 for h in hooks))
     post = next(g["matcher"] for g in ms["hooks"]["PostToolUse"])
     expect("PostToolUse covers shell, file-edit and MCP tools",
            all(re.fullmatch(post, t) for t in ("Bash", "PowerShell", "Monitor", "Skill", "Edit", "Write", "MultiEdit",
                                                "NotebookEdit", "mcp__x__device_bash", "mcp__x__write_file")))
-    star = [h["args"][4:] for g in ms["hooks"]["PreToolUse"] if g["matcher"] == "*" for h in g["hooks"]]
-    expect("PreToolUse * runs the stop guard and the effect check", ["stop_guard"] in star and ["effect_guard", "pre"] in star)
+    catch_all = [g for g in ms["hooks"]["PreToolUse"] if any(h["args"][4:] == ["stop_guard"] for h in g["hooks"])]
+    every = [[h["args"][4:] for h in g["hooks"]] for g in catch_all]
+    expect("PreToolUse: a read-only and a writing catch-all group, both running the stop guard and the effect check",
+           len(catch_all) == 2 and sorted((matches(g["matcher"], "Read"), matches(g["matcher"], "Bash")) for g in catch_all)
+           == [(False, True), (True, False)] and all(["effect_guard", "pre"] in e for e in every), f"{every}")
+
+    # F-4r-15: a hang the hook can't escape (an oplock on a file Python opens before any guard code runs) must never
+    # block a read: read-only tools sit in their own group with onFailure "continue"; every other tool in groups
+    # whose matcher excludes them, with onFailure "block" (the Notion and calendar guards split the same way, so a
+    # guard still runs on exactly the tools it ran on before). The read matchers must equal run_hook's read-only rule.
+    import run_hook
+    samples = ["Read", "Glob", "Grep", "LS", "NotebookRead", "WebFetch", "WebSearch", "TaskStop", "TaskOutput", "Agent",
+               "Task", "SendMessage", "AskUserQuestion", "Bash", "PowerShell", "Monitor", "Skill", "Edit", "Write",
+               "MultiEdit", "NotebookEdit", "ReadX", "XRead", "mcp__claude_ai_Notion__notion-fetch",
+               "mcp__claude_ai_Notion__notion-update-page", "mcp__claude_ai_Notion__notion-delete-pages",
+               "mcp__claude_ai_Gmail__send_message", "mcp__claude_ai_Gmail__get_message", "mcp__x__list_events",
+               "mcp__x__device_bash", "mcp__x__write_file", "mcp__x__search", "mcp__get__delete_all",
+               "mcp__claude_ai_Google_Calendar__list_events", "mcp__claude_ai_Google_Calendar__delete_event",
+               "mcp__icloud-calendar__create-event", "mcp__claude_ai_Notion__notion-calendar-list-events",
+               "mcp__claude_ai_Notion__notion-search", "mcp__x___get", "mcp__x__GetThing", "mcp__x__get__x__delete",
+               "mcp__x__Notion-Get", "mcp__x__claude_ai_notion-get", "Readme", "mcp__", "mcp__get"]
+    old_matchers = {"mcp__.*[Cc]alendar.*": "calendar_guard", "mcp__.*[Nn]otion.*": "notion_guard"}
+    pre = ms["hooks"]["PreToolUse"]
+    wrong = []
+    for name in samples:
+        groups = [g for g in pre if matches(g["matcher"], name)]
+        hooks_ = [h for g in groups for h in g["hooks"]]
+        ro = run_hook.is_read_only_tool(name)
+        fail = {h.get("onFailure") for h in hooks_}
+        guards = [h["args"][4:] for h in hooks_]
+        for m, g in old_matchers.items():  # each MCP guard runs on the same tools as before the split
+            if bool(re.fullmatch(m, name)) != ([g] in guards):
+                wrong.append(f"{name}: {g} {'missing' if re.fullmatch(m, name) else 'added'}")
+        if ro and (fail != {"continue"} or ["stop_guard"] not in guards or ["effect_guard", "pre"] not in guards):
+            wrong.append(f"{name}: read-only but {fail} {guards}")
+        if not ro and (fail != {"block"} or ["stop_guard"] not in guards or ["effect_guard", "pre"] not in guards):
+            wrong.append(f"{name}: writing but {fail} {guards}")
+    expect("read-only tools: onFailure continue; every other tool: onFailure block; both run stop + effect check",
+           not wrong, f"{wrong}")
+    hard = 15  # run_hook's default deadline (anchor.json hard_s)
+    expect("the hooks' own deadline (15 s) is under every hook timeout, so a hang ends as 'can't check', not a timeout",
+           all(h.get("timeout", 600) > hard for h in hooks) and getattr(run_hook, "HARD_S_DEFAULT", None) == hard,
+           f"{[h.get('timeout') for h in hooks]} {getattr(run_hook, 'HARD_S_DEFAULT', None)}")
+    import shutil
+    node = shutil.which("node")
+    if node:  # Claude Code is JavaScript: its regex engine must read these matchers the way Python does
+        js = ("const [ms, names] = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+              "console.log(JSON.stringify(names.map(n => ms.map(m => new RegExp(m).test(n)))))")
+        ms_pre = [g["matcher"] for g in pre if g["matcher"] not in ("*", "") and not re.fullmatch(r"[A-Za-z0-9_|]+", g["matcher"])]
+        r = subprocess.run([node, "-e", js], input=json.dumps([ms_pre, samples]), capture_output=True, text=True)
+        py = [[re.search(m, n) is not None for m in ms_pre] for n in samples]
+        expect("JavaScript's regex engine matches the PreToolUse matchers the same way", r.returncode == 0
+               and json.loads(r.stdout or "null") == py, r.stderr[:300])
+    else:
+        print("SKIP  JavaScript matcher check (node not found)")
 
     protected_write = {"tool_name": "Bash", "cwd": str(box.root), "tool_input": {"command": "echo x > protocols/a.md"}}
     harmless = {"tool_name": "Bash", "cwd": str(box.root), "tool_input": {"command": "echo x > notes/ok.md"}}
