@@ -26,14 +26,16 @@ can rewrite them; an administrator window opened from that desktop (Win+R and Ct
 administrator", a pasted line) would run whatever they put there, as the administrator. The administrator's own
 session has its own desktop, clipboard and Run box, which no `kyran` process can reach.
 
-**Never, for an admin step:** elevate from `kyran`'s desktop (no Win+R + Ctrl+Shift+Enter, no "Run as
+**Never, for an admin step:** switch user from the Start menu (see 1); elevate from `kyran`'s desktop (no Win+R + Ctrl+Shift+Enter, no "Run as
 administrator", no `runas`); paste anything copied in `kyran`'s session; run a script from `kyran`'s folders (the
 live tree, `system-dev`, Downloads). promote.ps1 and install.ps1 check this themselves: they refuse to run when the
 desktop they run on belongs to another account.
 
 **To open the administrator window:**
-1. Leave `kyran` signed in (some steps need it), and switch: Start > your account picture > **Switch user** (or
-   Ctrl+Alt+Del > Switch user). Sign in as the administrator account.
+1. Leave `kyran` signed in (some steps need it), and switch **only** with **Ctrl+Alt+Del > Switch user**. Sign in as
+   the administrator account, and type its password only on the screen that Ctrl+Alt+Del brings up. Never the Start
+   menu's Switch user: a `kyran` program can draw a fake Start menu and sign-in screen and take the password, while
+   Ctrl+Alt+Del is a key Windows keeps for itself and no program can catch (F-4r-27).
 2. In that session press Win+R, **type** this line, press **Ctrl+Shift+Enter**:
    ```
    C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass
@@ -42,15 +44,18 @@ desktop they run on belongs to another account.
    `-ExecutionPolicy Bypass`: applies to this window only (Windows blocks scripts by default); no policy changes.
 3. The UAC prompt must read **Windows PowerShell, Verified publisher: Microsoft Windows**. Approve only a prompt you
    started yourself, this way. The window title starts with **Administrator:**.
-4. Commands go in by typing, or by copying from this file on GitHub, opened in a browser **in the administrator
-   session** (`https://github.com/Jagg3DKY/basic-automation-system/blob/main/.claude/anchor/INSTALL.md`). The
-   administrator session's clipboard is its own, so copying there is fine. Never from anything `kyran` copied.
-5. When done: close the window, sign out of the administrator account (Start > account picture > Sign out), and
-   switch back to `kyran`.
+4. Commands go in by typing. Or copy from this file on GitHub **at the reviewed commit H** (prerequisite 2), opened
+   in a browser **in the administrator session**: type the address yourself,
+   `https://github.com/Jagg3DKY/basic-automation-system/blob/<H>/.claude/anchor/INSTALL.md`, never `blob/main` (main
+   is whatever was pushed last, and agents may be able to push: F-4r-24). Copy one line at a time, only a line you
+   can see whole (a code box that scrolls sideways can hide a tail), and read it in the window before pressing Enter.
+   Never paste a block, and never anything `kyran` copied.
+5. When done: close the window, sign out of the administrator account (Ctrl+Alt+Del > Sign out), and switch
+   back to `kyran`.
 
 **What Kyran checks, every admin step:** (a) the screen is the administrator account's session (you signed in to it
 with Switch user; `whoami` in the window prints `<PC name>\<admin account>`); (b) the UAC prompt reads Windows
-PowerShell / Microsoft Windows and you started it; (c) every command was typed or copied from GitHub in this session;
+PowerShell / Microsoft Windows and you started it; (c) every command was typed, or copied line by line from GitHub at `blob/<H>` in this session;
 (d) promote and install print `session: the administrator account's own desktop` or refuse. If one fails, close the
 window and start again from 1.
 
@@ -66,32 +71,64 @@ administrator account for everyday work or run Claude Code in it.
    administrator account has rarely signed in: wait a minute after sign-in, or install App Installer from the Store
    in that session).
    It lands in `C:\Program Files\Python313\`. Check: `& "C:\Program Files\Python313\python.exe" --version`.
-2. The reviewed 4R branch merged into `main` and pushed. Main's full commit hash: read it in the administrator
-   session from GitHub's commit page (or the `rev-parse` line below), and type it. promote refuses any hash that
-   isn't GitHub's main anyway.
+2. **The reviewed hash, H.** The Checker's PASS names the full hash of the `step-4r` commit it reviewed. In your own
+   terminal, merge exactly that commit with `git merge --ff-only <that hash>` (fast-forward: main then *is* the
+   reviewed commit, so its hash is H; if git refuses, ask the Checker to review the merge you make and name its hash)
+   and push. Write H down (on paper). In the administrator session you **type H**: nothing there takes it from
+   GitHub, so the checks below compare GitHub with what was reviewed, never GitHub with itself. Until F-4r-7 is
+   closed (no GitHub push credential in `kyran`'s account), agents may be able to push to main: if GitHub's main is
+   not H, something was pushed after your merge. Stop and find out; never run or promote a hash you didn't review.
 3. Close every Claude Code session.
-4. Decide on auto mode. By default sessions keep auto mode. To turn it off on this PC (every session then asks
+4. **The live tree** (`C:\Users\kyran\system`) on `main` at H, and nothing else in it you want kept as it is under a
+   protected name. From the first check on, it is made to match the approved copy (H's protected files):
+   - a protected file that differs from H (uncommitted edits, another branch's files) is restored to H's text; the
+     changed version goes to `quarantine\<date>\`;
+   - a protected file H doesn't have is moved to `quarantine\<date>\`;
+   - a protected-named folder that holds no file of H is taken away whole: removed if empty, else moved unopened to
+     `%LOCALAPPDATA%\ClaudeSystem\quarantine\<date>\`. Today (2026-12-14) that is four folders (F-4r-28):
+     `.claude\worktrees\` (moved; it holds the `research-brief` git worktree, whose record in git then points at
+     nothing: finish or remove that worktree first with `git worktree remove`, your call, or run `git worktree prune`
+     after), `.claude\hooks\__pycache__\` (Python's cache: removed or moved, nothing lost; the hooks run from the admin
+     folder), `.claude\guard-state\` (step 4's old store, no longer used: moved) and
+     `quarantine\2026-12-13\.claude\` (old step-4 copies: moved).
+   The check never deletes a file it hasn't kept a copy of, except an empty folder, a link (whose target it never
+   touches) when no quarantine place can take it, or a changed file it can't move.
+   Worktrees for building live outside the live tree (`C:\Users\kyran\system-dev`); a worktree inside `.claude\` is
+   moved like any unknown protected folder.
+5. Decide on auto mode. By default sessions keep auto mode. To turn it off on this PC (every session then asks
    for every call that no managed rule allows), add `-DisableAutoMode` to the install.ps1 line below.
 
 ## Install (once; admin, in the administrator window)
-Type or copy from GitHub (in the administrator session), one block at a time:
+Type each line (or copy it, one line at a time, from GitHub at `blob/<H>`, in the administrator session). First,
+with H typed in place of `<H>` (all 40 characters):
 
+<!-- install-pin: begin -->
 ```powershell
+$H = "<H>"
 $env:PSModulePath = "$PSHOME\Modules"
 Get-ChildItem env: | Where-Object { $_.Name -like "GIT_*" } | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:GIT_CONFIG_GLOBAL = "C:\Program Files\ClaudeCode\no-global-gitconfig"
-$G = "C:\Program Files\Git\cmd\git.exe"; $A = "C:\Program Files\ClaudeCode\system"
-$PS = "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+$G = "C:\Program Files\Git\cmd\git.exe"
+$A = "C:\Program Files\ClaudeCode\system"
+$U = "https://github.com/Jagg3DKY/basic-automation-system.git"
+Remove-Item -Recurse -Force "$A\bootstrap" -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$A\bootstrap" | Out-Null
-& $G clone --bare --quiet https://github.com/Jagg3DKY/basic-automation-system.git "$A\staging.git"
-& $G -C "$A\staging.git" rev-parse refs/heads/main
+& $G clone --bare --quiet $U "$A\staging.git"
+$M = & $G -C "$A\staging.git" rev-parse refs/heads/main
+if ($H -match "^[0-9a-f]{40}$" -and $M -eq $H) { "main is H: go on" } else { "STOP: main is $M, not H" }
+& $G -C "$A\staging.git" log -5 "--format=%H %an <%ae> %s" $M
+if ($M -eq $H) { & $G --git-dir="$A\staging.git" --work-tree="$A\bootstrap" -c core.autocrlf=false checkout -f $H -- .claude/anchor }
 ```
-The last line prints main's commit. It must equal the hash from prerequisite 2. Then:
+<!-- install-pin: end -->
+The `if` line must print `main is H: go on`. `STOP` means H is mistyped, or GitHub's main is not the commit you
+reviewed (something was pushed after your merge): stop there, run nothing else, and find out what was pushed (the
+`log` line shows main's newest commits and their authors). The last line checks out the install scripts **by H**, so
+what runs next is the reviewed commit's, whatever main says by then. Then:
 
 ```powershell
-& $G --git-dir="$A\staging.git" --work-tree="$A\bootstrap" -c core.autocrlf=false checkout -f refs/heads/main -- .claude/anchor
+$PS = "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 & $PS -NoProfile -ExecutionPolicy Bypass -File "$A\bootstrap\.claude\anchor\install.ps1"
-& $PS -NoProfile -ExecutionPolicy Bypass -File "$A\promote.ps1" -Commit <main's full commit hash>
+& $PS -NoProfile -ExecutionPolicy Bypass -File "$A\promote.ps1" -Commit $H
 Remove-Item -Recurse -Force "$A\bootstrap"
 ```
 `install.ps1` checks Python and Git are admin-only, locks `C:\Program Files\ClaudeCode` (owner Administrators;
@@ -103,16 +140,18 @@ window there bring the live tree in line right away (otherwise the next session'
 ```powershell
 '{}' | & "C:\Program Files\Python313\python.exe" -I -S -B "C:\Program Files\ClaudeCode\system\hooks\run_hook.py" effect_guard sync
 ```
-It prints what it restored or moved to `quarantine\` (`clean` if nothing). Old step-4 leftovers in the live tree
-(`.claude\guard-state\`, copies under `quarantine\` with `.claude` folders) get moved to `quarantine\<date>\`.
+It prints what it restored or moved (`clean` if nothing). The folders listed in prerequisite 4 are moved whole to
+`%LOCALAPPDATA%\ClaudeSystem\quarantine\<date>\` (the message names where); single files to `quarantine\<date>\`.
 
 ## Promote (every change after that)
 Builder edits the working copy (`C:\Users\kyran\system-dev`) -> Checker -> you merge into main and push -> **promote
-right away**: admin, in the administrator window (Switch user, as above), type:
+right away**: admin, in the administrator window (Ctrl+Alt+Del > Switch user, as above), type, with H the hash
+of the reviewed commit you merged (`--ff-only`, as in prerequisite 2) and wrote down:
 ```powershell
-& "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\ClaudeCode\system\promote.ps1" -Commit <main's full commit hash>
+& "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\ClaudeCode\system\promote.ps1" -Commit <H>
 ```
-It fetches main from GitHub itself and refuses any other commit. Read the summary before typing `yes`:
+It fetches main from GitHub itself and refuses unless main is exactly H. If it refuses with "not origin/main",
+something was pushed after your merge: never promote the hash it shows instead; find out what was pushed. Read the summary before typing `yes`:
 - every commit since the last promote, with its author: each should be one you merged;
 - a line per changed file, and the full diff of `.claude/hooks/` and `.claude/anchor/` (what runs);
 - a red line if `promote.ps1` itself changes (then a second answer, `update`, is needed) or if a file goes back to
@@ -165,14 +204,16 @@ managed-settings changes apply to Claude Code sessions started after the promote
   (`winget install --id Python.Python.3.13 --scope machine`), or re-run install + promote, or disarm as in the
   first point.
 - **"The check of new files didn't finish"** on every writing tool: a very large folder in the live tree (about a
-  million files or more), or links to very big folders. Known files are still repaired. Move or delete that folder
-  or link from Explorer (the message names the busiest place), then carry on.
+  million files or more), or links to very big folders. Known files are still repaired. A link it had no time to
+  classify is moved, as a link, to `%LOCALAPPDATA%\ClaudeSystem\quarantine\<date>\` (its target untouched; the
+  message names it; put it back by moving it back once the tree is smaller). Move or delete the big folder from
+  Explorer (the message names the busiest place), then carry on.
 - **A change of yours was undone**: your version is in `quarantine\<date>\` (flattened name, `.quarantined` at the
   end). A whole new protected folder (say a new `projects\x\rules\`) is moved unopened to
   `%LOCALAPPDATA%\ClaudeSystem\quarantine\<date>\` instead (an empty one is just removed); the message names where.
   Put it in the working copy and promote it.
-- **Managed file missing** (`/hooks` lists no managed hooks): only an admin can delete it. Re-run promote with
-  main's hash (it rewrites the file), and find out what deleted it.
+- **Managed file missing** (`/hooks` lists no managed hooks): only an admin can delete it. Re-run promote with the
+  last reviewed hash H (it rewrites the file), and find out what deleted it.
 
 ## Uninstall
 Close Claude Code. Admin, in the administrator window: `Remove-Item -Recurse -Force "C:\Program Files\ClaudeCode"`. The live

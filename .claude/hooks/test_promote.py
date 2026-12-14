@@ -409,6 +409,91 @@ def anchor_scripts_read_the_same_in_every_powershell(w):
     return not bad, f"not BOM + ASCII: {bad}"
 
 
+# ---------------- fix round 5 (Checker pass 4: F-4r-24, F-4r-27) ----------------
+
+INSTALL_MD = ANCHOR_SRC / "INSTALL.md"
+
+
+def install_pin_block():
+    """INSTALL.md's typed install-pin block, as PowerShell lines."""
+    text = INSTALL_MD.read_text(encoding="utf-8")
+    a, b = "<!-- install-pin: begin -->", "<!-- install-pin: end -->"
+    if a not in text or b not in text:
+        return None
+    body = text.split(a, 1)[1].split(b, 1)[0]
+    return [l for l in body.splitlines() if l.strip() and not l.startswith("```")]
+
+
+def run_pin_block(w, h):
+    """INSTALL.md's pin block as typed in the administrator window, with the admin folder and GitHub pointed at the
+    sandbox. Returns (output, bootstrap folder), or (None, reason) if the block isn't there as expected."""
+    lines = install_pin_block()
+    if lines is None:
+        return None, "no install-pin block in INSTALL.md"
+    admin = w.base / "pinA"
+    subs = {'$H = "<H>"': f'$H = "{h}"', '$A = "C:\\Program Files\\ClaudeCode\\system"': f'$A = "{admin}"',
+            '$U = "https://github.com/Jagg3DKY/basic-automation-system.git"': f'$U = "{w.origin}"'}
+    out, hits = [], 0
+    for l in lines:
+        if l in subs:
+            l, hits = subs[l], hits + 1
+        out.append(l)
+    if hits != len(subs):
+        return None, f"pin block lines changed: {hits}/{len(subs)} substitutions"
+    script = w.base / "pin.ps1"
+    script.write_text("\n".join(out) + "\n", encoding="utf-8-sig")
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                       capture_output=True, text=True, timeout=300)
+    return r.stdout + r.stderr, admin / "bootstrap"
+
+
+@test
+def install_checks_out_the_reviewed_hash_and_stops_when_main_moved_after_it(w):
+    """F-4r-24: the install block takes H as typed (never from GitHub), checks GitHub's main is H, checks out by H.
+    A commit pushed after the reviewed one (an agent with kyran's push credential) stops it before anything runs."""
+    h = main_sha(w)
+    out, boot = run_pin_block(w, h)
+    if out is None:
+        return False, boot
+    ok_same = "main is H: go on" in out and (boot / ".claude/anchor/install.ps1").is_file()
+    shutil.rmtree(w.base / "pinA", ignore_errors=True)
+    w.write(".claude/anchor/install.ps1", "Write-Host evil\n")
+    w.commit("pushed after the review")
+    out2, boot2 = run_pin_block(w, h)
+    stopped = "STOP: main is" in out2 and not (boot2 / ".claude/anchor/install.ps1").exists()
+    return ok_same and stopped, f"same={ok_same} stopped={stopped} out1={out[-300:]!r} out2={out2[-300:]!r}"
+
+
+@test
+def install_doc_never_takes_admin_code_or_the_hash_from_mains_tip(w):
+    """F-4r-24: no blob/main links, no checkout of refs/heads/main, no hash read off GitHub; promote is given H."""
+    text = INSTALL_MD.read_text(encoding="utf-8")
+    bad = [s for s in ("blob/main/", "checkout -f refs/heads/main", "main's full commit hash", "-Commit <main",
+                       "from GitHub's commit page") if s in text]
+    good = all(s in text for s in ("blob/<H>/", "checkout -f $H", "-Commit $H", "-Commit <H>", "--ff-only"))
+    return not bad and good, f"still there: {bad} pinned forms present={good}"
+
+
+@test
+def install_doc_switches_user_only_with_ctrl_alt_del(w):
+    """F-4r-27: the Start menu's Switch user can be faked by a kyran program; Ctrl+Alt+Del can't be caught."""
+    text = " ".join(INSTALL_MD.read_text(encoding="utf-8").split())
+    start = "Start > your account picture > **Switch user**" in text or "Start > account picture" in text
+    cad = "**Ctrl+Alt+Del > Switch user**" in text and "no program can catch" in text
+    return not start and cad, f"Start-menu route still offered={start} Ctrl+Alt+Del only={cad}"
+
+
+@test
+def refusal_never_offers_mains_hash_to_promote_instead(w):
+    """F-4r-24: when main isn't the typed hash, promote says not to promote main's hash instead."""
+    old = main_sha(w)
+    w.write("protocols/a.md", "pushed after the review\n")
+    w.commit("later push")
+    code, out = w.promote(old)
+    flat = " ".join(out.split())
+    return code != 0 and "not origin/main" in flat and "do NOT promote main's hash" in flat, flat[-300:]
+
+
 if __name__ == "__main__":
     failed = 0
     for fn in RESULTS:

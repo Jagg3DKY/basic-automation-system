@@ -5,7 +5,9 @@ Lives in the admin folder (C:\Program Files\ClaudeCode\system\promote.ps1) and r
 if it lived where an agent can write, an agent could change what Kyran runs elevated.
 Kyran runs it elevated, after merging and pushing, only in the administrator account's own Windows session (Switch
 user; INSTALL.md), never from the everyday account's desktop (it refuses there: F-4r-21):
-    & "C:\Program Files\ClaudeCode\system\promote.ps1" -Commit <full commit hash of origin/main>
+    & "C:\Program Files\ClaudeCode\system\promote.ps1" -Commit <H>
+H is the hash of the commit the Checker reviewed and Kyran merged (--ff-only) and pushed, written down and typed by
+him; never read off GitHub or this script's output (agents may be able to push to main: F-4r-24).
 
 What it does:
   1. Fetches main straight from GitHub into the admin folder's own copy of the repo (staging.git). Nothing is read
@@ -205,7 +207,9 @@ $main = ((Invoke-Git -C $staging rev-parse --verify "refs/heads/main^{commit}") 
 # --- 2. the commit must be main on GitHub ---
 if ($Commit -notmatch "^[0-9a-fA-F]{40}$") { Stop-Promote "give the full 40-character commit hash (got '$Commit')." }
 if ($Commit.ToLowerInvariant() -ne $main.ToLowerInvariant()) {
-    Stop-Promote "$Commit is not origin/main. main on GitHub is $main. Merge and push first, then promote that commit."
+    Stop-Promote ("$Commit is not origin/main (GitHub's main is $main). If $Commit is the commit you reviewed, merged " +
+        "and pushed, something was pushed to main after it: do NOT promote main's hash instead; find out who pushed what " +
+        "(git log). If you haven't pushed yet, push, then promote the reviewed hash.")
 }
 
 # --- 3. build the new admin content from that commit (never from the live tree) ---
