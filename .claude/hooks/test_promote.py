@@ -65,13 +65,15 @@ class World:
             git(self.dev, "push", "-q", str(self.origin), "HEAD:main")
         return git(self.dev, "rev-parse", "HEAD")
 
-    def promote(self, commit, answer="yes", script=None, test_switch=True, admin=None, env=None):
+    def promote(self, commit, answer="yes", script=None, test_switch=True, admin=None, env=None, encoding=None,
+                extra=()):
         script = script or (self.admin / "promote.ps1")
         args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
-                "-Commit", commit, "-AdminDir", str(admin or self.admin), "-ManagedSettings", str(self.managed)]
+                "-Commit", commit, "-AdminDir", str(admin or self.admin), "-ManagedSettings", str(self.managed), *extra]
         if test_switch:
             args.append("-AllowUserWritableAdminDirForTests")
-        r = subprocess.run(args, input=answer + "\n", capture_output=True, text=True, timeout=300, env=env)
+        r = subprocess.run(args, input=answer + "\n", capture_output=True, text=True, timeout=300, env=env,
+                           encoding=encoding)
         return r.returncode, r.stdout + r.stderr
 
     def hook(self, name, event, mode=None):
@@ -356,6 +358,55 @@ def user_module_check_sees_documents_even_when_the_path_was_reset(w):
     code, out = w.promote(main_sha(w), answer="no", env=env)
     flat = " ".join(out.split())
     return "user module folders checked:" in flat and docs.lower() in flat.lower(), flat[-500:]
+
+
+# ---------------- fix round 4 (Checker pass 3: F-4r-22) ----------------
+
+@test
+def summary_filters_bidi_and_keeps_accents_under_windows_powershell_5_1(w):
+    ver = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"],
+                         capture_output=True, text=True).stdout.strip()
+    if ver != "5":
+        return False, f"powershell.exe is not Windows PowerShell 5.1 (major {ver!r})"
+    code, out = w.promote(main_sha(w))
+    if code:
+        return False, out[-300:]
+    w.write(".claude/hooks/stop_guard.py", (HERE / "stop_guard.py").read_text(encoding="utf-8")
+            + "\n# A \u202e B \u2066 C \u200f D \x1b E \u00e9 F \u00e0 G\n")
+    git(w.dev, "add", "-A")
+    git(w.dev, "commit", "-q", "-m", "msg \u202eevil\u202c \u2067x\u2069 caf\u00e9 \u00e0 la")
+    git(w.dev, "push", "-q", str(w.origin), "HEAD:main")
+    code, out = w.promote(main_sha(w), answer="no", encoding="utf-8")
+    bad = [f"U+{ord(c):04X}" for c in ("\u202e", "\u202c", "\u2066", "\u2067", "\u2069", "\u200f", "\x1b") if c in out]
+    markers = all(m in out for m in ("<U+202E>", "<U+2066>", "<U+200F>", "<U+001B>"))
+    accents = "caf\u00e9" in out and "\u00e0 la" in out and "E \u00e9 F \u00e0 G" in out and "<U+00E0>" not in out
+    return not bad and markers and accents, f"raw in output: {bad} markers={markers} accents={accents} {out[-400:]!r}"
+
+
+# ---------------- fix round 4 (Checker pass 3: F-4r-21) ----------------
+
+@test
+def refuses_to_run_on_another_accounts_desktop(w):
+    """Run elevated from the everyday account's desktop, the window takes that desktop's clipboard and Run box: promote
+    refuses unless the desktop (Explorer in its session) belongs to the account running it (F-4r-21)."""
+    before = w.admin_files()
+    code, out = w.promote(main_sha(w), extra=("-DesktopOwnerSidForTests", "S-1-5-21-1-2-3-1001"))
+    flat = " ".join(out.split())
+    refused = code != 0 and "another account's desktop" in flat and "own session" in flat
+    code2, out2 = w.promote(main_sha(w), answer="no")
+    own = "session: the administrator account's own desktop" in " ".join(out2.split())
+    return refused and w.admin_files() == before and own, f"refused={refused} own-desktop line={own} {flat[-300:]}"
+
+
+@test
+def anchor_scripts_read_the_same_in_every_powershell(w):
+    """ASCII after a UTF-8 BOM: Windows PowerShell 5.1 and 7 decode them identically (F-4r-22)."""
+    bad = []
+    for f in sorted(ANCHOR_SRC.glob("*.ps1")):
+        b = f.read_bytes()
+        if not b.startswith(b"\xef\xbb\xbf") or any(c > 127 for c in b[3:]):
+            bad.append(f.name)
+    return not bad, f"not BOM + ASCII: {bad}"
 
 
 if __name__ == "__main__":

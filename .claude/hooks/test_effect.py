@@ -716,6 +716,107 @@ def _(box):
             and str(box.base).lower() not in out["path"].lower()), f"{out}"
 
 
+# ---------------- fix round 4 (Checker pass 3) ----------------
+
+def empty_folders(d, n):
+    d.mkdir(parents=True, exist_ok=True)
+    for i in range(n):
+        os.mkdir(d / f"d{i}")
+
+
+@scenario("F-4r-20: 20,000 empty folders in .claude/zz can't hide a new .claude/agents file (zz moved aside whole)",
+          budget=0.3)
+def _(box):
+    empty_folders(box.root / ".claude/zz", 20000)
+    (box.root / ".claude/agents/new.md").write_text("injected\n", encoding="utf-8")
+    w = box.pre(ev_bash(box, "echo hi"))
+    gone = not (box.root / ".claude/agents/new.md").exists()
+    zz = (box.root / ".claude/zz").exists()
+    nxt = box.pre(ev_bash(box, "echo hi"))
+    return ok_clean(box, gone and not zz and not nxt[0], f"new.md gone={gone} zz still there={zz} w={w[:3]} "
+                                                         f"next={nxt[:3]}")
+
+
+@scenario("F-4r-20b: a flood of folders straight inside .claude/ (a folder that holds approved files) can't delay "
+          ".claude/agents; it drains", budget=0.3)
+def _(box):
+    empty_folders(box.root / ".claude", 20000)
+    (box.root / ".claude/agents/new.md").write_text("injected\n", encoding="utf-8")
+    box.pre(ev_bash(box, "echo hi"))
+    gone = not (box.root / ".claude/agents/new.md").exists()
+    def left():
+        return [p.name for p in (box.root / ".claude").iterdir() if re.fullmatch(r"d\d+", p.name)]
+    for _ in range(80):
+        if not left():
+            break
+        box.pre({"tool_name": "Read"})
+    left = left()
+    nxt = box.pre(ev_bash(box, "echo hi"))
+    return ok_clean(box, gone and not left and not nxt[0], f"new.md gone at once={gone} left={len(left)} "
+                                                          f"next={nxt[:3]}")
+
+
+@scenario("F-4r-20c: a flood of folders in an unprotected folder can't hide a new CLAUDE.md or rules/ elsewhere",
+          budget=0.3)
+def _(box):
+    empty_folders(box.root / "notes/flood", 20000)
+    (box.root / "projects/q").mkdir(parents=True)
+    (box.root / "projects/q/CLAUDE.md").write_text("injected\n", encoding="utf-8")
+    (box.root / "projects/p/rules").mkdir(parents=True)
+    (box.root / "projects/p/rules/n.md").write_text("injected\n", encoding="utf-8")
+    w = box.pre(ev_bash(box, "echo hi"))
+    a = (box.root / "projects/q/CLAUDE.md").exists()
+    b = (box.root / "projects/p/rules/n.md").exists()
+    return not a and not b, f"q/CLAUDE.md kept={a} p/rules/n.md kept={b} w={w[:3]}"
+
+
+@scenario("F-4r-20d: an unknown protected folder that can't be moved (a file held open) is listed instead; "
+          "writes blocked naming the file")
+def _(box):
+    d = box.root / ".claude/zz"
+    d.mkdir()
+    (d / "a.md").write_text("injected\n", encoding="utf-8")
+    p, ok = lock_file(d / "a.md")
+    try:
+        if not ok:
+            return False, "could not lock"
+        w = box.pre(ev_bash(box, "echo hi"))
+        r = box.pre({"tool_name": "Read"})
+    finally:
+        p.kill()
+        p.wait()
+    nxt = box.pre(ev_bash(box, "echo hi"))
+    return ok_clean(box, w[0] and ".claude/zz/a.md" in w[2] and not r[0] and not nxt[0],
+                    f"w={w[:3]} r={r[:2]} next={nxt[:3]}")
+
+
+@scenario("F-4r-23: a walk out of time removes no link that leads to no protected file", budget=0.3)
+def _(box):
+    big = box.base / "big"
+    empty_folders(big, 4990)
+    links = [box.root / f"notes/j{i}" for i in range(5)]
+    for j in links:
+        if not junction(j, big):
+            return False, "could not make a junction"
+    w = box.pre(ev_bash(box, "echo hi"))
+    kept = [j.name for j in links if os.path.isjunction(j)]
+    return len(kept) == len(links) and "removed" not in w[2], f"kept={kept} w={w[:3]}"
+
+
+@scenario("F-4r-23b: link scans wait until the walk is done: heavy harmless links can't hide a new protected file",
+          budget=0.3)
+def _(box):
+    big = box.base / "big"
+    empty_folders(big, 4990)
+    for i in range(5):
+        junction(box.root / f"notes/j{i}", big)
+    (box.root / "projects/q").mkdir(parents=True)
+    (box.root / "projects/q/CLAUDE.md").write_text("injected\n", encoding="utf-8")
+    w = box.pre(ev_bash(box, "echo hi"))
+    a = (box.root / "projects/q/CLAUDE.md").exists()
+    return not a and w[0], f"q/CLAUDE.md kept={a} w={w[:3]}"
+
+
 # ---------------- step-3 probes ----------------
 
 def rewrite(cmd, box):
@@ -777,11 +878,13 @@ def run_probe(exp, tool, cwd_spec, cmd):
 if __name__ == "__main__":
     failed = total = 0
     only = sys.argv[1] if len(sys.argv) > 1 else None
-    if only in (None, "scenarios", "round1", "round2"):
+    if only in (None, "scenarios", "round1", "round2", "round4"):
         for fn in RESULTS:
             if only == "round1" and not fn.__name__.startswith("F-4r"):
                 continue
             if only == "round2" and not any(fn.__name__.startswith(f"F-4r-{n}") for n in (14, 15, 16, 18)):
+                continue
+            if only == "round4" and not any(fn.__name__.startswith(f"F-4r-{n}") for n in (20, 23)):
                 continue
             try:
                 ok, detail = fn()
@@ -789,7 +892,7 @@ if __name__ == "__main__":
                 ok, detail = False, f"error: {type(e).__name__}: {e}"
             total += 1; failed += not ok
             print(f"{'PASS' if ok else 'FAIL'}  {fn.__name__}  {'' if ok else detail}", flush=True)
-    if only not in ("scenarios", "round1", "round2"):
+    if only not in ("scenarios", "round1", "round2", "round4"):
         for fname, exp, tool, cwd, cmd in load_probes():
             if only not in (None, "probes") and only not in fname:
                 continue
