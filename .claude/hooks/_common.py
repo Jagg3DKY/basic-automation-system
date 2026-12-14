@@ -1,10 +1,42 @@
-"""Shared helpers for guard hooks. Every guard FAILS OPEN: on any error it allows (exit 0)."""
+"""Shared helpers for guard hooks. Every guard FAILS OPEN on its own errors: it allows (exit 0).
+
+Where the hooks run (step 4R):
+- Installed: from the admin folder (C:/Program Files/ClaudeCode/system/hooks/), wired by Claude Code's managed
+  settings through run_hook.py. The admin folder holds anchor.json next to hooks/; it names the live tree. Agents
+  can read the admin folder but never write it.
+- Not installed (a working copy, the tests, the old project-level wiring): no anchor.json, so the live tree is the
+  folder two levels above this file, as before.
+An anchor.json that exists but can't be read raises AnchorUnreadable: guessing the live tree would guard the wrong
+folder, so run_hook.py treats it as "can't check" (blocks tools that can write, never reads)."""
 import json, sys, pathlib
 
-SYSTEM_ROOT = pathlib.Path(__file__).resolve().parents[2]  # .../system
+HOOKS_DIR = pathlib.Path(__file__).resolve().parent
+ANCHOR_CONFIG = HOOKS_DIR.parent / "anchor.json"
 PROTECTED_DIRS = {"protocols", ".claude", "rules"}
 PROTECTED_FILES = {"claude.md", "stop"}
 PROTECTED_BRANCHES = {"main", "master"}
+
+
+class AnchorUnreadable(Exception):
+    """The admin folder's config exists but can't be read: the guard can't know what to check."""
+
+
+def _load_anchor():
+    if not ANCHOR_CONFIG.exists():
+        return None
+    try:
+        cfg = json.loads(ANCHOR_CONFIG.read_text(encoding="utf-8"))
+        if not pathlib.Path(cfg["live_root"]).is_absolute():
+            raise ValueError("live_root is not an absolute path")
+        return cfg
+    except Exception as e:
+        raise AnchorUnreadable(f"{ANCHOR_CONFIG}: {type(e).__name__}: {e}")
+
+
+ANCHOR = _load_anchor()
+ADMIN_DIR = HOOKS_DIR.parent if ANCHOR else None  # the admin system folder, when installed
+SYSTEM_ROOT = pathlib.Path(ANCHOR["live_root"]).resolve() if ANCHOR else HOOKS_DIR.parents[1]  # .../system
+
 
 def read_event():
     try:
@@ -26,6 +58,12 @@ def ask(reason):
 
 def allow():
     sys.exit(0)
+
+def protected_rel(rel):
+    """The protection rule on a path relative to system/ (posix, no disk access): a CLAUDE.md or STOP anywhere, or
+    anything named protocols / rules / .claude or inside such a folder. Same rule as is_protected_path."""
+    parts = [x for x in rel.lower().split("/") if x not in ("", ".")]
+    return bool(parts) and (parts[-1] in PROTECTED_FILES or any(x in PROTECTED_DIRS for x in parts))
 
 def is_protected_path(raw):
     """Relative path if raw is inside system/ and is a protocol, rule, agent/hook config, CLAUDE.md or STOP; else None."""
