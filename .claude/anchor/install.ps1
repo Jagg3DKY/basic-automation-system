@@ -85,7 +85,7 @@ if ($LASTEXITCODE -ne 0) { Stop-Install "icacls could not set the owner." }
 
 $cfg = [ordered]@{
     live_root = ($live -replace "\\", "/"); repo_url = $RepoUrl; python = ($Python -replace "\\", "/");
-    git = $Git; bash = ($Bash -replace "\\", "/"); budget_s = 20;
+    git = $Git; bash = ($Bash -replace "\\", "/"); budget_s = 10;
     fallback_dir = ($FallbackDir -replace "\\", "/"); disable_auto_mode = [bool]$DisableAutoMode
 }
 $utf8 = New-Object System.Text.UTF8Encoding($false)

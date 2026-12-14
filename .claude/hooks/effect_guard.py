@@ -28,7 +28,12 @@ logging never raises; the hashing is _sha2 (no OpenSSL).
 Fairness (fix round 4, F-4r-20/23): folders are listed in turns, a slice each, and every folder that holds approved
 files is in the first round, so a flood in one folder can't delay another; a protected folder no approved file is in
 is taken away whole (removed if empty, else moved unopened, outside the live tree first), never listed; links that
-need a scan to classify are scanned last, and a scan that runs out of time removes nothing.
+need a scan to classify are scanned last, and a scan that runs out of time deletes nothing.
+Fix round 5 (F-4r-25/26): a link not classified in time is moved, as a link, out of the live tree (its target
+untouched), so no link stays for lack of time; turns are shared per subtree, so a flood can't push a deep new file
+back quadratically; a folder lists its own entries before its subfolders take turns; and a walk out of time writes
+the folders it hadn't finished to walk-resume.txt in the fallback folder, which the next call walks first, in half
+the turns (an order hint only: everything is still walked; a forged file can delay, never skip or allow).
 Usage: run_hook.py effect_guard pre|post|sync|session|prompt|subagent   (event JSON on stdin; sync = by hand)"""
 import collections, ctypes, datetime, json, os, pathlib, re, stat, sys, time
 from _sha2 import sha256  # built in; hashlib would load OpenSSL, which reads user-set environment (F-4r-3)
@@ -38,7 +43,12 @@ from _common import SYSTEM_ROOT, ADMIN_DIR, ANCHOR, ACTIVITY, protected_rel  # n
 from run_hook import is_read_only_tool  # noqa: E402
 
 ROOT = SYSTEM_ROOT
-BUDGET_S = float((ANCHOR or {}).get("budget_s", 10))  # the walk's budget; run_hook's hard_s (15) caps everything
+LINK_GRACE_S = 2.0  # after the budget: time to move aside the links it couldn't classify (F-4r-25)
+# The walk's budget. It must end well inside run_hook's hard limit (anchor.json hard_s, default 15 s), or a hard stop
+# would cut off the out-of-time handling (moving unclassified links aside): so it is capped below that, whatever
+# anchor.json asks for (install once wrote budget_s 20 with hard_s 15).
+HARD_S = float((ANCHOR or {}).get("hard_s", 15))
+BUDGET_S = max(0.1, min(float((ANCHOR or {}).get("budget_s", 10)), HARD_S - LINK_GRACE_S - 2.5))
 MAX_BYTES = 8 * 1024 * 1024  # a live protected file bigger than this (and than twice its approved size) is never read
 CHUNK = 1024 * 1024
 LINK_SCAN_MAX = 5000
@@ -266,14 +276,19 @@ def qname(rel):
     return f"{now():%H%M%S}-{os.getpid()}-{_seq[0]}-{flat}.quarantined"
 
 
-def quarantine_move(rel, path, outside_first=False):
-    """Move a file or folder out of the way into quarantine (a rename: nothing is read, whatever its size).
-    Returns where it went, or None if no quarantine place could take it (the caller then removes or overwrites).
-    outside_first: try the fallback (outside the live tree) before the live tree's quarantine/."""
+def quarantine_move(rel, path, outside_first=False, outside_only=False):
+    """Move a file, folder or link out of the way into quarantine (a rename: nothing is read, whatever its size; a
+    link is moved as a link, its target untouched). Returns where it went, or None if no quarantine place could take
+    it (the caller then removes or overwrites).
+    outside_first: try the fallback (outside the live tree) before the live tree's quarantine/. outside_only: never
+    the live tree's quarantine/ (a moved link must not stay reachable from the live tree)."""
     name = qname(rel)
     day = f"{datetime.date.today():%Y-%m-%d}"
+    was_link = is_link(path)
     bases = (ROOT, local_fallback())
-    for base in (bases[::-1] if outside_first else bases):
+    if outside_only:
+        bases = (None, bases[1])
+    for base in (bases[::-1] if outside_first or outside_only else bases):
         if base is None:
             continue
         try:
@@ -284,7 +299,8 @@ def quarantine_move(rel, path, outside_first=False):
                 continue
             on(path)
             os.rename(path, d / name)
-            if not real_is_same(d / name) or not writable_place(d / name):
+            if not ((is_link(d / name) and real_is_same(d) and writable_place(d)) if was_link
+                    else (real_is_same(d / name) and writable_place(d / name))):
                 os.rename(d / name, path)  # the folder was swapped for a link mid-way: put it back, try elsewhere
                 continue
             return (d / name).relative_to(ROOT).as_posix() if base == ROOT else str(d / name)
@@ -388,93 +404,245 @@ def link_reaches_protected(path, deadline):
     return False
 
 
-SLICE = 64  # entries a folder may take before the next folder gets its turn (F-4r-20)
+SLICE = 64  # entries a folder may list in one turn (F-4r-20)
 
 
-def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder):
+class _Folder:
+    """A folder in the walk. turns: whose turn is next inside this folder's subtree: SELF (list SLICE more of its own
+    entries) or a child _Folder with work left. A folder leaves its parent's rotation when its subtree is done."""
+    __slots__ = ("rel", "turns")
+
+    def __init__(self, rel):
+        self.rel, self.turns = rel, collections.deque([SELF])
+
+
+SELF = object()
+HINT = object()  # first turn of a remembered folder: check it is still a real folder before listing it
+RESUME_NAME = "walk-resume.txt"  # in the fallback folder (outside the live tree)
+RESUME_MAX = 50000  # folders remembered at most
+RESUME_BYTES = 4 * 1024 * 1024
+
+
+def load_resume():
+    """Folders the last walk ran out of time before finishing (F-4r-25/26). Only an ORDER hint, never trusted to
+    allow or to skip: each is walked first (in a share of its own), and is still walked whole. Only unprotected
+    folders are taken (a protected folder is walked from its parent as usual); anything odd is ignored."""
+    try:
+        base = local_fallback()
+        if base is None:
+            return []
+        p = base / RESUME_NAME
+        if not os.path.lexists(p) or is_link(p) or not writable_place(p):
+            return []
+        with open(p, "rb") as f:
+            text = f.read(RESUME_BYTES).decode("utf-8", "replace")
+    except Exception:
+        return []
+    out, seen = [], set()
+    for rel in text.splitlines()[:RESUME_MAX]:
+        low = rel.lower()
+        parts = rel.split("/")
+        if (not rel or low in seen or ":" in rel or "\\" in rel or any(x in ("", ".", "..") for x in parts)
+                or parts[0].lower() == ".git" or protected_rel(rel)):
+            continue
+        seen.add(low)
+        out.append(rel)
+    return out
+
+
+def save_resume(rels):
+    """Remember where the walk stopped (best effort, never raises; an empty list clears it)."""
+    try:
+        base = local_fallback()
+        if base is None:
+            return
+        if not os.path.lexists(base):
+            if not rels:
+                return
+            base.mkdir(parents=True)
+        d = real_dir_chain(base)
+        if d is None:
+            return
+        target = d / RESUME_NAME
+        if not rels:
+            if os.path.lexists(target) and not is_link(target) and os.path.isfile(target):
+                os.remove(target)
+            return
+        tmp = d / f".{RESUME_NAME}.{os.getpid()}-{os.urandom(4).hex()}"
+        with open(tmp, "xb") as f:
+            f.write("\n".join(rels[:RESUME_MAX]).encode("utf-8", "backslashreplace"))
+        os.replace(tmp, target)  # replaces a link or hard link at target as an entry; never writes through it
+    except Exception:
+        pass
+
+
+def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_unclassified, resume=()):
     """Visit the whole live tree (links not followed). Each protected file is passed to on_new(rel, low), each link
     that must go to on_link(rel), each unknown protected folder to on_folder(rel), as soon as it is seen, so a walk
     that runs out of time has still dealt with what it found (F-4r-16).
-    Fair order (F-4r-20): folders take turns, SLICE entries each, round-robin; the root and every protected folder
-    that holds an approved file (from the manifest, not found by walking) are in the first round. So a flood in one
-    folder costs every other folder at most a share of the time, never its turn.
+    Fair order, per subtree (F-4r-20, F-4r-26): a turn is SLICE entries of one folder's listing. A folder first
+    finishes listing its own entries, then its turns are shared in rotation between its child folders' subtrees, so a flood anywhere costs a
+    sibling subtree at most a share of its parent's turns, however deep the sibling's new file is. The root and every
+    protected folder that holds an approved file (from the manifest, not found by walking) take the top-level turns
+    in rotation from the start.
     A protected folder no approved file is in (`ancestors` = every folder above a manifest path) can only have come
     from outside promote: on_folder takes it away whole, unlisted, in one step, however much it holds; only if that
     fails is it listed like any other folder.
     Links that need a scan to tell (leading somewhere unprotected-looking) wait until every folder has been listed:
-    a heavy harmless link can't delay the files. where[0] names what was in progress, for the out-of-time message."""
-    queue, open_its, seen_in, links = collections.deque([""]), {}, collections.Counter(), []
+    a heavy harmless link can't delay the files. Out of time with links not yet classified (F-4r-25): each goes to
+    on_unclassified(rel), which takes the link itself away (its target untouched), so no link stays in the live tree
+    for lack of time. where[0] names what was in progress, for the out-of-time message."""
+    top = _Folder(None)
+    top.turns.clear()
+    open_its, seen_in, links, done_links = {}, collections.Counter(), [], [0]
+    top.turns.append(_Folder(""))
     seeded = set()
     for low, rel in sorted(ancestors.items(), key=lambda kv: (kv[0].count("/"), kv[0])):
         p = ROOT / rel
         if protected_rel(low) and os.path.isdir(p) and real_is_same(p):
-            queue.append(rel)
+            top.turns.append(_Folder(rel))
             seeded.add(low)
+    # Across calls (F-4r-25/26): folders the last walk didn't finish are walked first, in a share of their own (half
+    # the top-level turns; the tree and the approved folders keep the other half), so a tree too big for one call is
+    # still covered over several, never restarted from scratch each time. Each is checked to be a real folder on its
+    # turn; found from its parent, it is skipped there (walked here instead), like the approved folders.
+    hinted = _Folder(None)
+    hinted.turns.clear()
+    for rel in resume:
+        if rel.lower() not in seeded:
+            f = _Folder(rel)
+            f.turns = collections.deque([HINT])
+            hinted.turns.append(f)
+            seeded.add(rel.lower())
+    if hinted.turns:
+        tree = _Folder(None)
+        tree.turns = top.turns
+        top.turns = collections.deque([tree, hinted])
 
     def visit(rel_d, e):
+        """Deal with one entry; a folder to walk is returned as a new _Folder."""
         rel = f"{rel_d}/{e.name}" if rel_d else e.name
         low = rel.lower()
         if low == ".git":
-            return  # git's own folder at the root only; Claude Code loads nothing from it
-        if is_link(e.path):
+            return None  # git's own folder at the root only; Claude Code loads nothing from it
+        try:  # from the listing itself (no extra disk access per entry, so a flood costs less): same test as is_link
+            linked = e.is_symlink() or e.is_junction()
+        except (OSError, AttributeError):
+            linked = is_link(e.path)
+        if linked:
             if protected_rel(rel) or low in ancestors:
                 on_link(rel)
             else:
                 links.append((rel, e.path))
-            return
+            return None
         try:
             is_dir = e.is_dir(follow_symlinks=False)
         except OSError:
             is_dir = False
         if is_dir:
             if low in seeded:
-                return
+                return None
             if protected_rel(rel) and low not in ancestors and on_folder(rel):
-                return
-            queue.append(rel)
-        elif protected_rel(rel) and low != "stop":
+                return None
+            return _Folder(rel)
+        if protected_rel(rel) and low != "stop":
             on_new(rel, low)
+        return None
 
-    try:
-        while queue:
+    def list_slice(f, hint=False):
+        """One turn of f's own listing. True if it has more entries."""
+        rel_d = f.rel
+        where[0] = rel_d or "."
+        path = ROOT / rel_d if rel_d else ROOT
+        on(path)
+        if hint:  # a remembered folder, first turn: only if it still is a real folder with no link on its path
+            if is_link(path) or not os.path.isdir(path) or not real_is_same(path):
+                return False
+        it = open_its.get(rel_d)
+        if it is None:
+            try:
+                it = open_its[rel_d] = os.scandir(path)
+            except OSError as e:
+                if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
+                    problems.append(f"can't list `{show(rel_d or '.')}` ({type(e).__name__})")
+                return False
+        for _ in range(SLICE):
             if time.monotonic() > deadline:
                 raise OutOfTime()
-            rel_d = queue.popleft()
-            where[0] = rel_d or "."
-            path = ROOT / rel_d if rel_d else ROOT
-            on(path)
-            it = open_its.get(rel_d)
-            if it is None:
-                try:
-                    it = open_its[rel_d] = os.scandir(path)
-                except OSError as e:
-                    if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
-                        problems.append(f"can't list `{show(rel_d or '.')}` ({type(e).__name__})")
-                    continue
-            for _ in range(SLICE):
-                if time.monotonic() > deadline:
-                    raise OutOfTime()
-                try:
-                    e = next(it, None)
-                except OSError as ex:
-                    if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
-                        problems.append(f"can't list `{show(rel_d or '.')}` ({type(ex).__name__})")
-                    e = None
-                if e is None:
-                    open_its.pop(rel_d).close()
+            try:
+                e = next(it, None)
+            except OSError as ex:
+                if not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors:
+                    problems.append(f"can't list `{show(rel_d or '.')}` ({type(ex).__name__})")
+                e = None
+            if e is None:
+                open_its.pop(rel_d).close()
+                return False
+            seen_in[rel_d] += 1
+            child = visit(rel_d, e)
+            if child is not None:
+                f.turns.append(child)
+        return True
+
+    def one_turn():
+        """Go down the rotation to the folder whose turn it is, list a slice there, then put every folder on the way
+        back at the end of its parent's rotation if its subtree has work left. Iterative: depth is unbounded."""
+        chain, f, x = [], top, None
+        try:
+            while True:
+                x = f.turns.popleft()
+                if x is SELF or x is HINT:
+                    more = list_slice(f, x is HINT)
+                    x = None
+                    if more:  # a folder finishes its own listing before its subfolders' turns: listing is cheap,
+                        f.turns.appendleft(SELF)  # and a finished listing is what lets the next call go on from here
                     break
-                seen_in[rel_d] += 1
-                visit(rel_d, e)
-            else:
-                queue.append(rel_d)  # more to come: back of the line
+                chain.append((f, x))
+                f = x
+        finally:
+            if x is SELF or x is HINT:
+                f.turns.appendleft(x)  # cut off mid-listing (out of time): still pending, so the frontier names it
+            for parent, child in reversed(chain):
+                if child.turns:
+                    parent.turns.append(child)
+
+    def frontier():
+        """Folders with work left, in the order they'd come next: the remembered ones if any are left (so a cover of
+        the tree goes on until done), else the tree's own. A folder whose listing isn't finished is named itself
+        (listed again from the start); one whose listing is done is left out and its unfinished children named."""
+        start = [hinted] if hinted.turns else list(top.turns)
+        out, queue = [], collections.deque(start)
+        while queue and len(out) < RESUME_MAX:
+            f = queue.popleft()
+            if f.rel and (SELF in f.turns or HINT in f.turns) and not protected_rel(f.rel):
+                out.append(f.rel)
+            queue.extend(x for x in f.turns if isinstance(x, _Folder))
+        return out
+
+    try:
+        while top.turns:
+            if time.monotonic() > deadline:
+                raise OutOfTime()
+            one_turn()
+        save_resume([])
         for rel, path in links:
             where[0] = f"{rel} (a link: checking where it leads)"
             if link_reaches_protected(path, deadline):
                 on_link(rel)
+            done_links[0] += 1
     except OutOfTime:
         if seen_in and not where[0].endswith("leads)"):
             big = max(seen_in, key=seen_in.get)
             where[0] = big or "."
+        grace = time.monotonic() + LINK_GRACE_S
+        if top.turns:
+            save_resume(frontier())
+        for rel, _path in links[done_links[0]:]:
+            if time.monotonic() > grace:
+                problems.append(f"links not yet classified are still in the live tree (out of time moving them; "
+                                f"the next call goes on), e.g. `{show(rel)}`")
+                break
+            on_unclassified(rel)
         raise
     finally:
         for it in open_its.values():
@@ -629,9 +797,31 @@ def check(deadline):
             return True
         return False
 
+    def on_unclassified(rel):
+        """A link the walk ran out of time to classify (F-4r-25): taken away as a link, never left in place. Moved
+        whole, outside the live tree, by rename (its target untouched; the link itself can be put back from
+        quarantine); only if no such place takes it is the link itself removed (target untouched, named here)."""
+        path = ROOT / rel
+        try:
+            try:
+                target = os.readlink(path)
+            except OSError:
+                target = "?"
+            kept = quarantine_move(rel, path, outside_only=True)
+            if kept:
+                repaired.append(f"link `{show(rel)}` -> `{show(target)}` not classified in time: moved aside, as a "
+                                f"link, to `{show(kept)}` (its target was not touched)")
+            else:
+                unlink_link(path)
+                repaired.append(f"link `{show(rel)}` -> `{show(target)}` not classified in time and no quarantine "
+                                "place could take it: the link was removed (its target was not touched)")
+            removed_link[0] = True
+        except Exception as e:
+            problems.append(f"link `{show(rel)}` not classified in time can't be moved aside ({type(e).__name__})")
+
     where = ["."]
     try:
-        walk(ancestors, deadline, problems, where, on_new, on_link, on_folder)
+        walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_unclassified, load_resume())
     except OutOfTime:
         problems.append(f"the check of new files didn't finish within {BUDGET_S:g}s (it was busiest at "
                         f"`{show(where[0])}`; very many files there?). Known files were checked, and new ones found so "
