@@ -5,34 +5,50 @@ can read the admin folder but never write it. Only Kyran changes it, elevated, t
 
 | Where | What |
 |---|---|
-| `C:\Program Files\ClaudeCode\managed-settings.json` | Claude Code's managed settings: the only hooks and permission rules that count, env pins, bypass mode off |
-| `C:\Program Files\ClaudeCode\system\anchor.json` | live tree path, GitHub URL, python / git / bash paths |
+| `C:\Program Files\ClaudeCode\managed-settings.json` | Claude Code's managed settings: the only hooks and permission rules that count, env pins, bypass mode off (auto mode off only if chosen at install) |
+| `C:\Program Files\ClaudeCode\system\anchor.json` | live tree path, GitHub URL, python / git / bash paths, fallback folder, auto-mode choice |
 | `C:\Program Files\ClaudeCode\system\hooks\` | the live guard scripts (from `.claude/hooks/`, tests left out) |
 | `C:\Program Files\ClaudeCode\system\approved\` + `manifest.json` | the approved copy of every protected file in the live tree |
 | `C:\Program Files\ClaudeCode\system\promote.ps1` | promote itself; refuses to run from anywhere else |
 | `C:\Program Files\ClaudeCode\system\staging.git` | the admin folder's own copy of GitHub's main (promote fetches into it) |
 | `C:\Program Files\ClaudeCode\system\promote-log.txt` | who promoted which commit, when |
 
-**Only approve a Windows elevation (UAC) prompt you started yourself.** Every step below that needs one says so.
+**Only approve a Windows elevation (UAC) prompt you started yourself**, and only if it reads **Windows PowerShell,
+Verified publisher: Microsoft Windows**. Every step below that needs one says so.
+
+**The elevated window (used by every elevated step below).** Press Win+R, paste this whole line, press
+**Ctrl+Shift+Enter**, approve the UAC prompt (check it as above):
+```
+C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass
+```
+Full path: a `powershell` found by name could be another program. `-NoProfile`: your profile is a file agents can
+write, and it would run elevated. `-ExecutionPolicy Bypass`: applies to this window only (Windows blocks scripts by
+default here); no machine or user policy changes. Close the window when the step is done.
+
+Known gap (F-4r-6, Kyran's call): the window still runs as your account, so code your account can plant (a module
+in Documents\WindowsPowerShell\Modules, a DLL named by a profiler or OpenSSL variable) could run in it. promote.ps1
+refuses to go on if it finds any of those. The full fix is doing install and promote from a separate administrator
+account.
 
 ## Prerequisites (once)
-1. Python for all users (the hooks must not run on an interpreter an agent can rewrite). In an elevated window:
+1. Python for all users (the hooks must not run on an interpreter an agent can rewrite). In the elevated window:
    `winget install --id Python.Python.3.13 --scope machine`
    It lands in `C:\Program Files\Python313\`. Check: `& "C:\Program Files\Python313\python.exe" --version`.
-2. The reviewed 4R branch merged into `main` and pushed (`! git push` from Claude Code, as usual). Note main's full
-   commit hash: `git rev-parse origin/main` (or the commit page on GitHub).
+2. The reviewed 4R branch merged into `main` and pushed. Note main's full commit hash: `git rev-parse origin/main`
+   (or the commit page on GitHub).
 3. Close every Claude Code session.
+4. Decide on auto mode. By default sessions keep auto mode. To turn it off on this PC (every session then asks
+   for every call that no managed rule allows), add `-DisableAutoMode` to the install.ps1 line below.
 
-## Install (once, elevated)
-Open the elevated window without your PowerShell profile (a profile is a file agents can write, and it would run
-elevated): press Win+R, type `powershell -NoProfile`, press **Ctrl+Shift+Enter**, approve the UAC prompt (you
-started it). Then paste, one block at a time:
+## Install (once, in the elevated window)
+Paste, one block at a time:
 
 ```powershell
 $env:PSModulePath = "$PSHOME\Modules"
 Get-ChildItem env: | Where-Object { $_.Name -like "GIT_*" } | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:GIT_CONFIG_GLOBAL = "C:\Program Files\ClaudeCode\no-global-gitconfig"
 $G = "C:\Program Files\Git\cmd\git.exe"; $A = "C:\Program Files\ClaudeCode\system"
+$PS = "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 New-Item -ItemType Directory -Force "$A\bootstrap" | Out-Null
 & $G clone --bare --quiet https://github.com/Jagg3DKY/basic-automation-system.git "$A\staging.git"
 & $G -C "$A\staging.git" rev-parse refs/heads/main
@@ -41,15 +57,16 @@ The last line prints main's commit. It must equal the hash from prerequisite 2. 
 
 ```powershell
 & $G --git-dir="$A\staging.git" --work-tree="$A\bootstrap" -c core.autocrlf=false checkout -f refs/heads/main -- .claude/anchor
-& "$A\bootstrap\.claude\anchor\install.ps1"
-& "$A\promote.ps1" -Commit <main's full commit hash>
+& $PS -NoProfile -ExecutionPolicy Bypass -File "$A\bootstrap\.claude\anchor\install.ps1"
+& $PS -NoProfile -ExecutionPolicy Bypass -File "$A\promote.ps1" -Commit <main's full commit hash>
+Remove-Item -Recurse -Force "$A\bootstrap"
 ```
 `install.ps1` checks Python and Git are admin-only, locks `C:\Program Files\ClaudeCode` (owner Administrators;
 SYSTEM + Administrators full; Users read and run), writes `anchor.json`, copies `promote.ps1`. `promote.ps1` shows
-what it will write and waits for you to type `yes`. Afterwards: `Remove-Item -Recurse -Force "$A\bootstrap"`.
+what it will write and waits for you to type `yes`.
 
-Then, from a normal (not elevated) window, bring the live tree in line right away (otherwise the first tool call of
-the next session does it):
+Then, from a normal (not elevated) window, bring the live tree in line right away (otherwise the next session's
+start does it):
 ```powershell
 '{}' | & "C:\Program Files\Python313\python.exe" -I -S -B "C:\Program Files\ClaudeCode\system\hooks\run_hook.py" effect_guard sync
 ```
@@ -57,14 +74,26 @@ It prints what it restored or moved to `quarantine\` (`clean` if nothing). Old s
 (`.claude\guard-state\`, copies under `quarantine\` with `.claude` folders) get moved to `quarantine\<date>\`.
 
 ## Promote (every change after that)
-Builder edits the working copy (`C:\Users\kyran\system-dev`) -> Checker -> you merge into main and push -> then,
-elevated (Win+R, `powershell -NoProfile`, Ctrl+Shift+Enter):
+Builder edits the working copy (`C:\Users\kyran\system-dev`) -> Checker -> you merge into main and push -> **promote
+right away**, in the elevated window:
 ```powershell
-& "C:\Program Files\ClaudeCode\system\promote.ps1" -Commit <main's full commit hash>
+& "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "C:\Program Files\ClaudeCode\system\promote.ps1" -Commit <main's full commit hash>
 ```
-It fetches main from GitHub itself, refuses any other commit, shows the summary, waits for `yes`. Live protected
-files follow at the next tool call (or run the `sync` line above). Hooks and managed-settings changes apply to Claude
-Code sessions started after the promote.
+It fetches main from GitHub itself and refuses any other commit. Read the summary before typing `yes`:
+- every commit since the last promote, with its author: each should be one you merged;
+- a line per changed file, and the full diff of `.claude/hooks/` and `.claude/anchor/` (what runs);
+- a red line if `promote.ps1` itself changes (then a second answer, `update`, is needed) or if a file goes back to
+  how it was before the last promote.
+
+**Between merge and promote, commit nothing in the live tree** (no `git commit -a`, by you or an agent). Until
+promote, the effect check keeps the live protected files at the old approved copy, so `git status` shows them as
+"modified" (the old text). Committing that records a revert of what you just merged; the next push and promote would
+ship the revert (promote's red "goes back" line is the warning). If it happened and isn't pushed: drop that
+commit (`git reset --hard origin/main` in the live tree), then promote. If it was pushed: revert it on main, push,
+promote.
+
+Live protected files follow at the next session start, prompt or tool call (or run the `sync` line above). Hooks and
+managed-settings changes apply to Claude Code sessions started after the promote.
 
 ## Live check (fresh session started in `C:\Users\kyran\system`)
 1. `/hooks`: every entry runs `C:/Program Files/Python313/python.exe` with `C:/Program Files/ClaudeCode/system/hooks/run_hook.py`; source "managed".
@@ -75,17 +104,18 @@ Code sessions started after the promote.
 5. In `C:\Users\kyran\system-dev`, have the Builder change a protocol: nothing changes in the live tree.
 6. Commit, merge, push, promote that change: it appears in the live tree and stays.
 7. Reads and harmless commands are never blocked (`git -C .claude log --oneline -3 > $env:TEMP\log.txt`, etc.).
-8. The user-writable policy key is ignored. From a normal window:
+8. A user-level policy can't override the managed file. In the **elevated** window (a normal window can't write
+   this key; agents can't either):
    `New-Item -Force "HKCU:\SOFTWARE\Policies\ClaudeCode" | New-ItemProperty -Name Settings -Value '{"disableAllHooks": true}' -Force`.
-   Start a new session: `/hooks` still lists the managed hooks, and step 3 is still undone. Then remove the key:
-   `Remove-Item -Recurse "HKCU:\SOFTWARE\Policies\ClaudeCode"`. (Claude Code reads HKCU only when no admin source
-   exists. If it ever applies, the managed file is missing: see Recovery.)
+   Start a new session: `/hooks` still lists the managed hooks, and step 3 is still undone. Then, elevated, remove
+   the key: `Remove-Item -Recurse "HKCU:\SOFTWARE\Policies\ClaudeCode"`.
+9. Start a session after changing `CLAUDE.md` from a normal window (add a line). The session's first message
+   carries the effect check's note that `CLAUDE.md` was restored; the file is back to the approved text.
 
 ## Recovery
-- **Everything blocked, or a session misbehaves after a promote**: close Claude Code. Elevated
-  (Win+R, `powershell -NoProfile`, Ctrl+Shift+Enter): `Rename-Item "C:\Program Files\ClaudeCode\managed-settings.json" managed-settings.json.off`.
+- **Everything blocked, or a session misbehaves after a promote**: close Claude Code. In the elevated window:
+  `Rename-Item "C:\Program Files\ClaudeCode\managed-settings.json" managed-settings.json.off`.
   New sessions then run with the project's old hooks only (step-4 level of protection). Rename it back to re-arm.
-  While disarmed, the user-writable `HKCU:\SOFTWARE\Policies\ClaudeCode` key applies; remove it before re-arming.
 - **A bad promote**: promote the previous good commit (revert on main, push, promote). `promote-log.txt` lists
   what was promoted when. If promote itself is broken: elevated, check out the last good `promote.ps1` from
   `staging.git` (`git --git-dir=...\staging.git show <good commit>:.claude/anchor/promote.ps1`) over the broken one.
@@ -94,13 +124,14 @@ Code sessions started after the promote.
   moved, broken upgrade). Agents can't cause either (both live under Program Files). Elevated: repair Python
   (`winget install --id Python.Python.3.13 --scope machine`), or re-run install + promote, or disarm as in the
   first point.
+- **"The check of new files didn't finish"** on every writing tool: a very large folder in the live tree (about a
+  million files or more). Known files are still repaired. Move or delete that folder from Explorer (the message
+  names where the check was), then carry on.
 - **A change of yours was undone**: your version is in `quarantine\<date>\` (flattened name, `.quarantined` at the
   end). Put it in the working copy and promote it.
-- **Managed file missing** (`/hooks` lists no managed hooks; `C:\Program Files\ClaudeCode\managed-settings.json`
-  is gone): an outage, because with no admin source Claude Code falls back to the user-writable HKCU key. Close Claude
-  Code. Elevated: remove `HKCU:\SOFTWARE\Policies\ClaudeCode` if it exists, then re-run
-  `& "C:\Program Files\ClaudeCode\system\promote.ps1" -Commit <main's full hash>` (it rewrites the file).
+- **Managed file missing** (`/hooks` lists no managed hooks): only an admin can delete it. Re-run promote with
+  main's hash (it rewrites the file), and find out what deleted it.
 
 ## Uninstall
-Close Claude Code. Elevated: `Remove-Item -Recurse -Force "C:\Program Files\ClaudeCode"`. The live tree keeps its
-files; the project's old hooks in `.claude\settings.json` work as before.
+Close Claude Code. In the elevated window: `Remove-Item -Recurse -Force "C:\Program Files\ClaudeCode"`. The live
+tree keeps its files; the project's old hooks in `.claude\settings.json` work as before.

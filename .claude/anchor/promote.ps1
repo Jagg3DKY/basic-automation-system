@@ -10,7 +10,10 @@ What it does:
   1. Fetches main straight from GitHub into the admin folder's own copy of the repo (staging.git). Nothing is read
      from the live tree or from the user's git config, so an agent can't steer what gets promoted.
   2. Refuses unless -Commit is exactly the commit main points at on GitHub.
-  3. Shows what changes (hooks, protected files, managed settings) and waits for Kyran to type yes.
+  3. Shows what changes (every commit since the last promote with its author, a diff stat of every file, the full
+     diff of the hooks and of promote/install themselves, protected files, managed settings; red lines when
+     promote.ps1 itself changes or a file goes back to how it was before the last promote) and waits for Kyran to
+     type yes; a change to promote.ps1 needs a second answer, update.
   4. Writes the admin folder: hooks\, approved\ + manifest.json (the approved copy of every protected file),
      promote.ps1 itself, and the managed settings. Logs who, when, which commit to promote-log.txt.
   5. Does NOT write the live tree (an elevated write could be steered by a junction an agent planted). The effect
@@ -27,6 +30,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2
 
 # --- environment hygiene: user-writable settings must not steer PowerShell or git in an elevated run ---
+$userModulePath = "$env:PSModulePath"
 $env:PSModulePath = "$PSHOME\Modules"
 Get-ChildItem env: | Where-Object { $_.Name -like "GIT_*" -or $_.Name -like "XDG_*" } |
     ForEach-Object { Remove-Item -LiteralPath "env:$($_.Name)" }
@@ -45,7 +49,7 @@ function Test-Protected([string]$rel) {
     $parts = @($rel.ToLowerInvariant().Split("/") | Where-Object { $_ -ne "" -and $_ -ne "." })
     if ($parts.Count -eq 0) { return $false }
     $last = $parts[$parts.Count - 1]
-    if ($last -eq "claude.md" -or $last -eq "stop") { return $true }
+    if (@("claude.md", "claude.local.md", "agents.md", "stop") -contains $last) { return $true }
     foreach ($p in $parts) { if ($ProtectedDirs -contains $p) { return $true } }
     return $false
 }
@@ -78,6 +82,28 @@ function Get-WriteHolders([string]$path) {
         if ($TrustedSids -notcontains $sid -and $sid -ne "S-1-3-0") { $bad += "$($r.IdentityReference) can write" }  # S-1-3-0 CREATOR OWNER: only for creators, and Users cannot create here
     }
     return $bad
+}
+
+# --- 0a. this elevated process must not have loaded code the user account (and so any agent) can plant (F-4r-6) ---
+# Profiler and OpenSSL variables load a DLL into a process; a module folder in Documents is searched before Windows'
+# own modules when the console starts (PSReadLine), before this script can reset PSModulePath.
+$loaders = @()
+foreach ($scope in "Process", "User") {
+    foreach ($e in ([Environment]::GetEnvironmentVariables($scope)).Keys) {
+        if ("$e" -match "^(COR_ENABLE_PROFILING|COR_PROFILER|CORECLR_ENABLE_PROFILING|CORECLR_PROFILER|OPENSSL_)") { $loaders += "$scope variable $e" }
+    }
+}
+$systemModuleRoots = @("$PSHOME", "$env:ProgramFiles", "${env:ProgramFiles(x86)}", "$env:SystemRoot") | Where-Object { $_ }
+foreach ($dir in ("$userModulePath".Split(";") | Where-Object { $_ })) {
+    $isSystem = $false
+    foreach ($r in $systemModuleRoots) { if ($dir.StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) { $isSystem = $true } }
+    if (-not $isSystem -and (Test-Path -LiteralPath $dir) -and @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue).Count) {
+        $loaders += "user-writable PowerShell modules in $dir"
+    }
+}
+if ($loaders.Count) {
+    Stop-Promote ("this elevated window may already be running code from user-writable places: " + ($loaders -join "; ") +
+        ". Remove them (and check who put them there), open a new elevated window, and run promote again.")
 }
 
 # --- 0. where this runs, and the admin folder's own config ---
@@ -155,16 +181,24 @@ try {
     $slash = { param($p) ($p -replace "\\", "/") }
     $rendered = (Get-Content -LiteralPath $template -Raw -Encoding UTF8).
         Replace("{{PYTHON}}", (& $slash $cfg.python)).Replace("{{ADMIN}}", (& $slash $AdminDir)).Replace("{{BASH}}", (& $slash $cfg.bash))
+    if (($cfg.PSObject.Properties.Name -contains "disable_auto_mode") -and $cfg.disable_auto_mode) {
+        # Kyran's install option (install.ps1 -DisableAutoMode): no auto mode in any session on this PC.
+        $rendered = $rendered -replace "^\s*\{", "{`n  `"disableAutoMode`": `"disable`","
+    }
     try { $null = $rendered | ConvertFrom-Json } catch { Stop-Promote "the rendered managed settings are not valid JSON." }
 
     # --- 4. summary, then wait for yes ---
     $oldFiles = @{}
+    $prevFiles = @{}
     $oldCommit = "(none: first promote)"
     $manifestPath = Join-Path $AdminDir "manifest.json"
     if (Test-Path -LiteralPath $manifestPath) {
         $old = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
         $oldCommit = $old.commit
         foreach ($p in $old.files.PSObject.Properties) { $oldFiles[$p.Name] = $p.Value }
+        if (($old.PSObject.Properties.Name -contains "previous") -and $old.previous) {
+            foreach ($p in $old.previous.files.PSObject.Properties) { $prevFiles[$p.Name] = $p.Value }
+        }
     }
     $added = @($files.Keys | Where-Object { -not $oldFiles.ContainsKey($_) } | Sort-Object)
     $removed = @($oldFiles.Keys | Where-Object { -not $files.ContainsKey($_) } | Sort-Object)
@@ -183,7 +217,43 @@ try {
     }
     $msChanged = -not (Test-Path -LiteralPath $ManagedSettings) -or
         ((Get-Content -LiteralPath $ManagedSettings -Raw -Encoding UTF8) -ne $rendered)
+    $curPromote = Join-Path $AdminDir "promote.ps1"
+    $promoteChanged = (Get-FileHash -LiteralPath $curPromote).Hash -ne (Get-FileHash -LiteralPath $newPromote).Hash
+    # Files this promote puts back the way they were before the last promote: a revert committed between merge and
+    # promote (F-4r-11) looks exactly like this. Shown in red; Kyran decides.
+    $undoes = @($changed + $removed + $added | Where-Object {
+        $prevFiles.Count -and $oldFiles[$_] -ne $prevFiles[$_] -and $files[$_] -eq $prevFiles[$_] } | Sort-Object)
 
+    # What changed, from git's view: every commit since the last promote, and every file it touches.
+    $known = $oldCommit -match "^[0-9a-fA-F]{40}$"
+    if ($known) {
+        $ErrorActionPreference = "Continue"
+        & $Git -C $staging cat-file -e "$oldCommit^{commit}" 2>$null
+        $known = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = "Stop"
+    }
+    Write-Host ""
+    if ($known) {
+        $ErrorActionPreference = "Continue"
+        & $Git -C $staging merge-base --is-ancestor $oldCommit $main 2>$null
+        $ancestor = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = "Stop"
+        if (-not $ancestor) {
+            Write-Host "  WARNING: main no longer contains the last promoted commit $oldCommit (history was rewritten)." -ForegroundColor Red
+        }
+        Write-Host "COMMITS since the last promote ($oldCommit..$main):"
+        foreach ($l in @(Invoke-Git -C $staging log --no-color "--format=  %h %ad %an <%ae>  %s" --date=short "$oldCommit..$main")) { Write-Host $l }
+        Write-Host "FILES changed (every file, lines added/removed):"
+        foreach ($l in @(Invoke-Git -C $staging -c core.quotepath=off diff --no-color "--stat=200,150" $oldCommit $main)) { Write-Host "  $l" }
+        $runs = @(Invoke-Git -C $staging diff --no-color $oldCommit $main '--' .claude/anchor .claude/hooks ":(exclude).claude/hooks/test_*")
+        if ($runs.Count) {
+            Write-Host "FULL DIFF of what runs (hooks and anchor; the hooks run on every tool call, promote runs elevated):"
+            foreach ($l in $runs) { Write-Host "  $l" }
+        }
+    } else {
+        Write-Host "COMMITS (first promote, or the last promoted commit isn't on GitHub; the latest 20):"
+        foreach ($l in @(Invoke-Git -C $staging log --no-color "--format=  %h %ad %an <%ae>  %s" --date=short -20 $main)) { Write-Host $l }
+    }
     Write-Host ""
     Write-Host "PROMOTE  $oldCommit  ->  $main"
     Write-Host "  admin folder:      $AdminDir"
@@ -194,6 +264,12 @@ try {
     foreach ($r in $removed) { Write-Host "      - $r" }
     Write-Host "  hooks:             $(if ($hookChanges.Count) { $hookChanges -join ', ' } else { 'unchanged' })"
     Write-Host "  managed settings:  $(if ($msChanged) { "CHANGED ($ManagedSettings)" } else { 'unchanged' })"
+    if ($promoteChanged) {
+        Write-Host "  PROMOTE.PS1 ITSELF CHANGES: the new version is what you run elevated next time (see the full diff above)." -ForegroundColor Red
+    }
+    foreach ($r in $undoes) {
+        Write-Host "  WARNING: $r goes back to how it was BEFORE the last promote (a revert committed between merge and promote?)" -ForegroundColor Red
+    }
     # Sources Claude Code ranks with or above this file (docs, managed-settings page, 2026-12-13): an HKLM policy value
     # wins over the file outright; managed-settings.d\*.json merge over it. Only admins can write either; say so if any exist.
     $dropins = Join-Path (Split-Path $ManagedSettings -Parent) "managed-settings.d"
@@ -210,6 +286,10 @@ try {
     Write-Host ""
     $answer = Read-Host "Type yes to promote, anything else to stop"
     if ($answer -cne "yes") { Stop-Promote "not confirmed; nothing changed." }
+    if ($promoteChanged) {
+        $answer2 = Read-Host "promote.ps1 itself changes. Type update to accept the new promote.ps1, anything else to stop"
+        if ($answer2 -cne "update") { Stop-Promote "the change to promote.ps1 was not accepted; nothing changed." }
+    }
 
     # --- 5. write the admin folder: new copies beside the old, then swap ---
     $newApproved = Join-Path $AdminDir "approved.new"
@@ -223,10 +303,12 @@ try {
     New-Item -ItemType Directory -Path $newHooks | Out-Null
     foreach ($h in $hookFiles) { Copy-Item -LiteralPath $h.FullName -Destination (Join-Path $newHooks $h.Name) }
     $manifest = [ordered]@{ commit = $main; promoted_at = (Get-Date -Format "yyyy-MM-ddTHH:mm:ss");
-                            promoted_by = "$env:USERDOMAIN\$env:USERNAME"; files = [ordered]@{} }
+                            promoted_by = "$env:USERDOMAIN\$env:USERNAME"; files = [ordered]@{};
+                            previous = [ordered]@{ commit = $oldCommit; files = [ordered]@{} } }
     foreach ($rel in ($files.Keys | Sort-Object)) { $manifest.files[$rel] = $files[$rel] }
+    foreach ($rel in ($oldFiles.Keys | Sort-Object)) { $manifest.previous.files[$rel] = $oldFiles[$rel] }
     $utf8 = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText("$manifestPath.new", ($manifest | ConvertTo-Json -Depth 4), $utf8)
+    [System.IO.File]::WriteAllText("$manifestPath.new", ($manifest | ConvertTo-Json -Depth 6), $utf8)
     [System.IO.File]::WriteAllText("$ManagedSettings.new", $rendered, $utf8)
 
     foreach ($pair in @(@($hooksDir, $newHooks), @((Join-Path $AdminDir "approved"), $newApproved))) {

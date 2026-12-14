@@ -65,13 +65,13 @@ class World:
             git(self.dev, "push", "-q", str(self.origin), "HEAD:main")
         return git(self.dev, "rev-parse", "HEAD")
 
-    def promote(self, commit, answer="yes", script=None, test_switch=True, admin=None):
+    def promote(self, commit, answer="yes", script=None, test_switch=True, admin=None, env=None):
         script = script or (self.admin / "promote.ps1")
         args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
                 "-Commit", commit, "-AdminDir", str(admin or self.admin), "-ManagedSettings", str(self.managed)]
         if test_switch:
             args.append("-AllowUserWritableAdminDirForTests")
-        r = subprocess.run(args, input=answer + "\n", capture_output=True, text=True, timeout=300)
+        r = subprocess.run(args, input=answer + "\n", capture_output=True, text=True, timeout=300, env=env)
         return r.returncode, r.stdout + r.stderr
 
     def hook(self, name, event, mode=None):
@@ -242,8 +242,91 @@ def promote_updates_itself_from_the_commit(w):
     w.write(".claude/anchor/promote.ps1",
             (ANCHOR_SRC / "promote.ps1").read_text(encoding="utf-8") + "\n# marker-for-test\n")
     sha = w.commit("promote v2")
-    code, out = w.promote(sha)
+    code, out = w.promote(sha, answer="yes\nupdate")
     return code == 0 and "marker-for-test" in (w.admin / "promote.ps1").read_text(encoding="utf-8"), out[-300:]
+
+
+# ---------------- fix round 1 (notes/2026-12-13-step4r-check.md) ----------------
+
+@test
+def summary_lists_commits_authors_and_a_diffstat_per_file(w):
+    code, out = w.promote(main_sha(w))
+    if code:
+        return False, out[-400:]
+    w.write("protocols/a.md", "protocol a, v2\n")
+    w.write("notes/n.md", "note v2\n")
+    w.write(".claude/hooks/stop_guard.py", (HERE / "stop_guard.py").read_text(encoding="utf-8") + "\n# hook-diff-marker\n")
+    sha = w.commit("subject-marker-42")
+    code, out = w.promote(sha, answer="no")
+    checks = {"commit subject": "subject-marker-42" in out, "author": "t@t" in out,
+              "diffstat a.md": "protocols/a.md" in out and "|" in out, "diffstat notes": "notes/n.md" in out,
+              "hook diff": "+# hook-diff-marker" in out}
+    bad = [k for k, v in checks.items() if not v]
+    return not bad, f"missing {bad}: {out[-800:]}"
+
+
+@test
+def a_change_to_promote_itself_needs_a_second_answer(w):
+    code, out = w.promote(main_sha(w))
+    if code:
+        return False, out[-400:]
+    w.write(".claude/anchor/promote.ps1",
+            (ANCHOR_SRC / "promote.ps1").read_text(encoding="utf-8") + "\n# smuggled\n")
+    sha = w.commit("innocent-looking")
+    before = w.admin_files()
+    code1, out1 = w.promote(sha, answer="yes")
+    refused = code1 != 0 and "PROMOTE.PS1 ITSELF CHANGES" in out1 and w.admin_files() == before
+    code2, out2 = w.promote(sha, answer="yes\nupdate")
+    took = code2 == 0 and "# smuggled" in (w.admin / "promote.ps1").read_text(encoding="utf-8")
+    return refused and took, f"refused={refused} took={took} {out1[-300:]} {out2[-200:]}"
+
+
+@test
+def warns_when_a_promote_puts_back_what_the_last_one_changed(w):
+    code, out = w.promote(main_sha(w))
+    w.write("protocols/a.md", "protocol a, v2\n")
+    code, out = w.promote(w.commit("v2"))
+    if code:
+        return False, out[-400:]
+    w.write("protocols/a.md", "protocol a\n")  # what a `git commit -a` between merge and promote records
+    code, out = w.promote(w.commit("revert by accident"), answer="no")
+    return "protocols/a.md goes back to how it was BEFORE the last promote" in out, out[-500:]
+
+
+@test
+def refuses_when_loader_variables_or_user_modules_could_have_run_elevated(w):
+    env = dict(os.environ, COR_ENABLE_PROFILING="1")
+    code1, out1 = w.promote(main_sha(w), env=env)
+    mods = w.base / "usermods"
+    (mods / "PSReadLine").mkdir(parents=True)
+    env2 = dict(os.environ, PSModulePath=f"{mods};{os.environ.get('PSModulePath', '')}")
+    code2, out2 = w.promote(main_sha(w), env=env2)
+    ok = (code1 != 0 and "COR_ENABLE_PROFILING" in out1 and code2 != 0 and "user-writable PowerShell modules" in out2
+          and not (w.admin / "manifest.json").exists())
+    return ok, out1[-300:] + out2[-300:]
+
+
+@test
+def auto_mode_is_an_install_option_off_by_default(w):
+    code, out = w.promote(main_sha(w))
+    default = json.loads(w.managed.read_text(encoding="utf-8"))
+    cfg = json.loads((w.admin / "anchor.json").read_text(encoding="utf-8"))
+    cfg["disable_auto_mode"] = True
+    (w.admin / "anchor.json").write_text(json.dumps(cfg), encoding="utf-8")
+    w.write("notes/n.md", "bump\n")
+    code2, out2 = w.promote(w.commit("bump"))
+    opted = json.loads(w.managed.read_text(encoding="utf-8")) if code2 == 0 else {}
+    return (code == 0 and "disableAutoMode" not in default and opted.get("disableAutoMode") == "disable"
+            and opted.get("allowManagedHooksOnly") is True), out2[-300:]
+
+
+@test
+def claude_local_md_and_agents_md_are_promoted_as_protected_files(w):
+    w.write("CLAUDE.local.md", "local\n")
+    w.write("projects/p/AGENTS.md", "agents\n")
+    code, out = w.promote(w.commit("instruction files"))
+    m = json.loads((w.admin / "manifest.json").read_text(encoding="utf-8")) if code == 0 else {"files": {}}
+    return "CLAUDE.local.md" in m["files"] and "projects/p/AGENTS.md" in m["files"], out[-300:]
 
 
 if __name__ == "__main__":

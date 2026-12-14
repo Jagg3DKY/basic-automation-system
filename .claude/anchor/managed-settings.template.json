@@ -5,15 +5,77 @@
   "permissions": {
     "disableBypassPermissionsMode": "disable"
   },
-  "disableAutoMode": "disable",
   "env": {
     "BASH_ENV": "",
     "ENV": "",
     "SHELLOPTS": "",
     "BASHOPTS": "",
-    "CLAUDE_CODE_SHELL_PREFIX": ""
+    "CLAUDE_CODE_SHELL_PREFIX": "",
+    "OPENSSL_CONF": "",
+    "OPENSSL_MODULES": "",
+    "OPENSSL_ENGINES": ""
   },
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "effect_guard",
+              "session"
+            ],
+            "timeout": 60,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "effect_guard",
+              "prompt"
+            ],
+            "timeout": 60,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{{PYTHON}}",
+            "args": [
+              "-I",
+              "-S",
+              "-B",
+              "{{ADMIN}}/hooks/run_hook.py",
+              "effect_guard",
+              "subagent"
+            ],
+            "timeout": 60,
+            "onFailure": "continue"
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "*",
@@ -115,7 +177,7 @@
         ]
       },
       {
-        "matcher": "Bash|PowerShell|mcp__.*device_bash|mcp__.*device_commit_files",
+        "matcher": "Bash|PowerShell|Monitor|mcp__.*device_bash|mcp__.*device_commit_files",
         "hooks": [
           {
             "type": "command",
@@ -135,7 +197,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
+        "matcher": "Bash|PowerShell|Monitor|Skill|Write|Edit|MultiEdit|NotebookEdit|mcp__.*",
         "hooks": [
           {
             "type": "command",

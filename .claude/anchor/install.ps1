@@ -7,7 +7,8 @@ It:
      let an agent change what the hooks do);
   2. locks C:\Program Files\ClaudeCode down: owner Administrators; SYSTEM and Administrators full control; Users
      read and run only; no inherited or CREATOR OWNER entries;
-  3. writes anchor.json (live tree, repo URL, python, git, bash) and copies promote.ps1 into the admin folder.
+  3. writes anchor.json (live tree, repo URL, python, git, bash, fallback folder, the auto-mode choice) and copies
+     promote.ps1 into the admin folder.
 Then Kyran runs promote.ps1 for main's commit (INSTALL.md, step 5). Install changes nothing in Claude Code until
 promote writes managed-settings.json.
 #>
@@ -17,7 +18,12 @@ param(
     [string]$RepoUrl = "https://github.com/Jagg3DKY/basic-automation-system.git",
     [string]$Python = "C:\Program Files\Python313\python.exe",
     [string]$Git = "C:\Program Files\Git\cmd\git.exe",
-    [string]$Bash = "C:\Program Files\Git\bin\bash.exe"
+    [string]$Bash = "C:\Program Files\Git\bin\bash.exe",
+    # Where the effect check keeps copies and its log when the live tree's quarantine\ or notes\ can't be used.
+    # Default: <the live tree's user profile>\AppData\Local\ClaudeSystem (never inside the live tree).
+    [string]$FallbackDir = "",
+    # Kyran's choice: no auto mode in any Claude Code session on this PC (managed disableAutoMode). Off by default.
+    [switch]$DisableAutoMode
 )
 $ErrorActionPreference = "Stop"
 $env:PSModulePath = "$PSHOME\Modules"
@@ -26,7 +32,7 @@ function Stop-Install([string]$why) { Write-Host "INSTALL STOPPED: $why" -Foregr
 
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Stop-Install "not elevated. Open PowerShell with Ctrl+Shift+Enter from Win+R (powershell -NoProfile) and run it again."
+    Stop-Install "not elevated. Follow INSTALL.md step 3 (an elevated Windows PowerShell started by full path) and run it again."
 }
 foreach ($exe in $Python, $Git, $Bash) {
     if (-not (Test-Path -LiteralPath $exe)) { Stop-Install "$exe not found." }
@@ -44,6 +50,11 @@ foreach ($dir in (Split-Path $Python -Parent), (Split-Path $Git -Parent), (Split
 }
 $live = [System.IO.Path]::GetFullPath($LiveRoot)
 if (-not (Test-Path -LiteralPath (Join-Path $live ".git"))) { Stop-Install "$live is not the live tree (no .git)." }
+if (-not $FallbackDir) { $FallbackDir = Join-Path (Split-Path $live -Parent) "AppData\Local\ClaudeSystem" }
+$FallbackDir = [System.IO.Path]::GetFullPath($FallbackDir)
+if ($FallbackDir.StartsWith($live.TrimEnd("\") + "\", [StringComparison]::OrdinalIgnoreCase)) {
+    Stop-Install "-FallbackDir $FallbackDir is inside the live tree."
+}
 
 $sys = Join-Path $Root "system"
 New-Item -ItemType Directory -Force -Path $sys | Out-Null
@@ -55,7 +66,8 @@ if ($LASTEXITCODE -ne 0) { Stop-Install "icacls could not set the owner." }
 
 $cfg = [ordered]@{
     live_root = ($live -replace "\\", "/"); repo_url = $RepoUrl; python = ($Python -replace "\\", "/");
-    git = $Git; bash = ($Bash -replace "\\", "/"); budget_s = 20
+    git = $Git; bash = ($Bash -replace "\\", "/"); budget_s = 20;
+    fallback_dir = ($FallbackDir -replace "\\", "/"); disable_auto_mode = [bool]$DisableAutoMode
 }
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $sys "anchor.json"), ($cfg | ConvertTo-Json), $utf8)
@@ -65,5 +77,5 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot "promote.ps1") -Destination (Joi
 Write-Host ""
 Write-Host "Admin folder ready: $sys" -ForegroundColor Green
 & icacls $Root
-Write-Host "Next (INSTALL.md step 5): & `"$sys\promote.ps1`" -Commit <main's full commit hash>"
+Write-Host "Next (INSTALL.md): run promote.ps1 with -Commit <main's full commit hash>, as INSTALL.md shows."
 exit 0

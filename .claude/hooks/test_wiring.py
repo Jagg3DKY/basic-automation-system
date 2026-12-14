@@ -30,7 +30,8 @@ def commands(ms, event, tool):
     """argv of every hook Claude Code would run for this tool (exec form: command + args, no shell)."""
     out = []
     for grp in ms["hooks"].get(event, []):
-        if grp["matcher"] == "*" or re.fullmatch(grp["matcher"], tool):
+        m = grp.get("matcher", "*")
+        if m == "*" or re.fullmatch(m, tool):
             out += [[h["command"], *h["args"]] for h in grp["hooks"]]
     return out
 
@@ -84,21 +85,31 @@ with Box() as box:
            ms.get("allowManagedHooksOnly") is True and ms.get("allowManagedPermissionRulesOnly") is True
            and ms.get("disableAllHooks") is False
            and ms.get("permissions", {}).get("disableBypassPermissionsMode") == "disable")
-    expect("auto mode off; sources never merged (first-wins keeps the user-writable HKCU key out)",
-           ms.get("disableAutoMode") == "disable" and "managedSourcesBehavior" not in ms
-           and "merge" not in json.dumps(ms))
+    expect("sources never merged (first-wins); auto mode left to install (anchor.json), not in the template",
+           "managedSourcesBehavior" not in ms and "merge" not in json.dumps(ms) and "disableAutoMode" not in ms)
+    expect("env pins cover the shell hijacks and OpenSSL's config/module variables",
+           all(ms["env"].get(k) == "" for k in ("BASH_ENV", "SHELLOPTS", "CLAUDE_CODE_SHELL_PREFIX", "OPENSSL_CONF",
+                                                 "OPENSSL_MODULES", "OPENSSL_ENGINES")))
     hooks = [h for ev in ms["hooks"].values() for g in ev for h in g["hooks"]]
     names = [h["args"][4] for h in hooks]
-    expect("every hook: exec form (no shell), -I -S -B, onFailure block, an existing admin guard",
-           all(h.get("args") and h["args"][:3] == ["-I", "-S", "-B"] and h.get("onFailure") == "block"
+    expect("every hook: exec form (no shell), -I -S -B, an existing admin guard",
+           all(h.get("args") and h["args"][:3] == ["-I", "-S", "-B"]
                and h["args"][3] == (box.admin / "hooks/run_hook.py").as_posix()
                and (box.admin / "hooks" / f"{h['args'][4]}.py").is_file() for h in hooks), f"{names}")
+    tool_hooks = [h for ev in ("PreToolUse", "PostToolUse") for g in ms["hooks"][ev] for h in g["hooks"]]
+    start_hooks = {ev: [h["args"][4:] for g in ms["hooks"].get(ev, []) for h in g["hooks"]]
+                   for ev in ("SessionStart", "UserPromptSubmit", "SubagentStart")}
+    expect("tool hooks block on failure; session/prompt/subagent hooks run the effect check and never block",
+           all(h.get("onFailure") == "block" for h in tool_hooks)
+           and all(h.get("onFailure") == "continue" for ev in start_hooks for g in ms["hooks"][ev] for h in g["hooks"])
+           and start_hooks == {"SessionStart": [["effect_guard", "session"]], "UserPromptSubmit": [["effect_guard", "prompt"]],
+                               "SubagentStart": [["effect_guard", "subagent"]]}, f"{start_hooks}")
     expect("hook timeout (60 s) is above the effect check's own budget (20 s)",
            all(h.get("timeout", 600) >= 30 for h in hooks))
     post = next(g["matcher"] for g in ms["hooks"]["PostToolUse"])
     expect("PostToolUse covers shell, file-edit and MCP tools",
-           all(re.fullmatch(post, t) for t in ("Bash", "PowerShell", "Edit", "Write", "MultiEdit", "NotebookEdit",
-                                               "mcp__x__device_bash", "mcp__x__write_file")))
+           all(re.fullmatch(post, t) for t in ("Bash", "PowerShell", "Monitor", "Skill", "Edit", "Write", "MultiEdit",
+                                               "NotebookEdit", "mcp__x__device_bash", "mcp__x__write_file")))
     star = [h["args"][4:] for g in ms["hooks"]["PreToolUse"] if g["matcher"] == "*" for h in g["hooks"]]
     expect("PreToolUse * runs the stop guard and the effect check", ["stop_guard"] in star and ["effect_guard", "pre"] in star)
 
