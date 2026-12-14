@@ -1,0 +1,255 @@
+"""Tests for promote.ps1 (step 4R), run non-elevated against a sandbox: a local bare repo stands in for GitHub, a
+Temp folder for the admin folder, a clone for the live tree. -AllowUserWritableAdminDirForTests skips only the
+"admin folder must be admin-only" check (a sandbox in Temp can't be); one test shows that check refusing.
+Run: python test_promote.py   (exit code 0 = all passed)"""
+import json, os, pathlib, shutil, subprocess, sys, tempfile, time
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from test_kit import HERE, REPO, SID, digest, protected
+
+GIT = "C:/Program Files/Git/cmd/git.exe"
+BASH = "C:/Program Files/Git/bin/bash.exe"
+ANCHOR_SRC = REPO / ".claude" / "anchor"
+RESULTS = []
+
+
+def git(cwd, *args, check=True):
+    r = subprocess.run([GIT, "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
+                        *args], capture_output=True, text=True)
+    if check and r.returncode:
+        raise RuntimeError(f"git {args}: {r.stderr}")
+    return r.stdout.strip()
+
+
+class World:
+    """origin (bare, stands in for GitHub), a seed working repo that pushes to it, the live clone, the admin folder."""
+
+    def __init__(self):
+        self.base = pathlib.Path(tempfile.mkdtemp(prefix="promote-"))
+        self.origin = self.base / "origin.git"
+        self.dev = self.base / "dev"
+        self.live = self.base / "home" / "system"
+        self.admin = self.base / "pf" / "ClaudeCode" / "system"
+        self.managed = self.base / "pf" / "ClaudeCode" / "managed-settings.json"
+        subprocess.run([GIT, "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
+        self.dev.mkdir()
+        git(self.dev, "init", "-q", "-b", "main")
+        files = {"protocols/a.md": "protocol a\n", "rules/r.md": "rule r\n", "CLAUDE.md": "contract\n",
+                 ".claude/settings.json": "{}\n", "notes/n.md": "note\n", "projects/p/CLAUDE.md": "pc\n"}
+        for rel, text in files.items():
+            self.write(rel, text)
+        (self.dev / ".claude/hooks").mkdir(parents=True)
+        for f in HERE.glob("*.py"):
+            shutil.copy(f, self.dev / ".claude/hooks" / f.name)
+        (self.dev / ".claude/anchor").mkdir(parents=True)
+        for f in ("promote.ps1", "install.ps1", "managed-settings.template.json"):
+            shutil.copy(ANCHOR_SRC / f, self.dev / ".claude/anchor" / f)
+        self.commit("seed")
+        subprocess.run([GIT, "clone", "-q", "-c", "core.autocrlf=false", str(self.origin), str(self.live)],
+                       check=True, capture_output=True)
+        self.admin.mkdir(parents=True)
+        shutil.copy(ANCHOR_SRC / "promote.ps1", self.admin / "promote.ps1")
+        (self.admin / "anchor.json").write_text(json.dumps({
+            "live_root": self.live.as_posix(), "repo_url": str(self.origin), "python": sys.executable.replace("\\", "/"),
+            "git": GIT, "bash": BASH, "budget_s": 20}), encoding="utf-8")
+
+    def write(self, rel, text):
+        p = self.dev / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8", newline="\n")
+
+    def commit(self, msg, push=True):
+        git(self.dev, "add", "-A")
+        git(self.dev, "commit", "-q", "-m", msg)
+        if push:
+            git(self.dev, "push", "-q", str(self.origin), "HEAD:main")
+        return git(self.dev, "rev-parse", "HEAD")
+
+    def promote(self, commit, answer="yes", script=None, test_switch=True, admin=None):
+        script = script or (self.admin / "promote.ps1")
+        args = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                "-Commit", commit, "-AdminDir", str(admin or self.admin), "-ManagedSettings", str(self.managed)]
+        if test_switch:
+            args.append("-AllowUserWritableAdminDirForTests")
+        r = subprocess.run(args, input=answer + "\n", capture_output=True, text=True, timeout=300)
+        return r.returncode, r.stdout + r.stderr
+
+    def hook(self, name, event, mode=None):
+        argv = [sys.executable, "-I", "-S", "-B", str(self.admin / "hooks/run_hook.py"), name] + ([mode] if mode else [])
+        r = subprocess.run(argv, input=json.dumps(event), capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    def admin_files(self):
+        """Admin folder content, without staging.git (the fetched copy of GitHub's main, a cache)."""
+        return {p.relative_to(self.admin.parent).as_posix(): p.read_bytes()
+                for p in self.admin.parent.rglob("*") if p.is_file() and "staging.git" not in p.parts}
+
+    def live_protected(self):
+        out = {}
+        for p in self.live.rglob("*"):
+            rel = p.relative_to(self.live).as_posix()
+            if p.is_file() and not rel.startswith(".git/") and protected(rel) and rel.lower() != "stop":
+                out[rel] = p.read_bytes()
+        return out
+
+    def close(self):
+        subprocess.run(["icacls", str(self.base), "/remove:d", f"*{SID}", "/T", "/C", "/Q"], capture_output=True)
+        shutil.rmtree(self.base, ignore_errors=True)
+
+
+def test(fn):
+    RESULTS.append(fn)
+    return fn
+
+
+def main_sha(w):
+    return git(w.origin, "rev-parse", "refs/heads/main")
+
+
+@test
+def refuses_a_commit_that_is_not_origin_main(w):
+    old = main_sha(w)
+    w.write("protocols/a.md", "v2\n")
+    w.commit("v2")
+    code, out = w.promote(old)
+    return code != 0 and "not origin/main" in out and not (w.admin / "manifest.json").exists(), out[-300:]
+
+
+@test
+def refuses_a_short_hash(w):
+    code, out = w.promote(main_sha(w)[:12])
+    return code != 0 and "40-character" in out and not (w.admin / "manifest.json").exists(), out[-300:]
+
+
+@test
+def refuses_a_commit_that_exists_only_locally(w):
+    w.write("rules/r.md", "never pushed\n")
+    local = w.commit("local only", push=False)
+    code, out = w.promote(local)
+    return code != 0 and "not origin/main" in out, out[-300:]
+
+
+@test
+def refuses_to_run_outside_the_admin_folder(w):
+    elsewhere = w.base / "elsewhere"
+    elsewhere.mkdir()
+    shutil.copy(w.admin / "promote.ps1", elsewhere / "promote.ps1")
+    code, out = w.promote(main_sha(w), script=elsewhere / "promote.ps1")
+    return code != 0 and "must run from the admin folder" in out, out[-300:]
+
+
+@test
+def refuses_a_user_writable_admin_folder(w):
+    code, out = w.promote(main_sha(w), test_switch=False)
+    return code != 0 and "not admin-only" in out and not (w.admin / "manifest.json").exists(), out[-400:]
+
+
+@test
+def stops_without_yes(w):
+    before = w.admin_files()
+    code, out = w.promote(main_sha(w), answer="y")
+    return code != 0 and "not confirmed" in out and w.admin_files() == before, out[-300:]
+
+
+@test
+def refuses_a_protected_symlink_in_the_commit(w):
+    blob = subprocess.run([GIT, "-C", str(w.dev), "hash-object", "-w", "--stdin"], input="../notes/n.md",
+                          capture_output=True, text=True).stdout.strip()
+    git(w.dev, "update-index", "--add", "--cacheinfo", f"120000,{blob},rules/link.md")
+    git(w.dev, "commit", "-q", "-m", "link")
+    git(w.dev, "push", "-q", str(w.origin), "HEAD:main")
+    code, out = w.promote(main_sha(w))
+    return code != 0 and "not a plain file" in out, out[-300:]
+
+
+@test
+def promote_writes_the_admin_folder_from_the_commit(w):
+    sha = main_sha(w)
+    code, out = w.promote(sha)
+    if code:
+        return False, out[-600:]
+    m = json.loads((w.admin / "manifest.json").read_text(encoding="utf-8"))
+    tracked = [x for x in git(w.dev, "ls-tree", "-r", "--name-only", "HEAD").splitlines() if protected(x)]
+    approved_ok = all(digest((w.admin / "approved" / rel).read_bytes()) == h for rel, h in m["files"].items())
+    hooks = sorted(p.name for p in (w.admin / "hooks").glob("*"))
+    ms_text = w.managed.read_text(encoding="utf-8")
+    ms = json.loads(ms_text)
+    cmds = [h["command"] for grp in ms["hooks"]["PreToolUse"] + ms["hooks"]["PostToolUse"] for h in grp["hooks"]]
+    points_home = all(w.admin.as_posix() + "/hooks/run_hook.py" in c for c in cmds)
+    log = (w.admin / "promote-log.txt").read_text(encoding="utf-8")
+    checks = {
+        "commit": m["commit"] == sha, "all protected files": sorted(m["files"]) == sorted(tracked),
+        "approved bytes": approved_ok, "no tests in hooks": not any(h.startswith("test_") for h in hooks),
+        "run_hook present": "run_hook.py" in hooks, "placeholders filled": "{{" not in ms_text,
+        "commands point at admin": points_home, "managed-only": ms.get("allowManagedHooksOnly") is True,
+        "log": sha in log, "no build left": not list(w.admin.glob("build-*")),
+    }
+    bad = [k for k, v in checks.items() if not v]
+    return not bad, f"failed: {bad}"
+
+
+@test
+def a_promoted_change_sticks_and_the_effect_check_accepts_it(w):
+    code, out = w.promote(main_sha(w))
+    if code:
+        return False, out[-400:]
+    # the live tree catches up (sync = what the next tool call does)
+    w.hook("effect_guard", {}, "sync")
+    # a new reviewed change, merged + pushed; Kyran pulls into the live tree before promoting
+    w.write("protocols/a.md", "protocol a, v2\n")
+    w.write(".claude/agents/new.md", "new agent\n")
+    sha2 = w.commit("v2")
+    git(w.live, "pull", "-q", "--ff-only")
+    held, _ = w.hook("effect_guard", {"tool_name": "Read"}, "pre")
+    held_back = (w.live / "protocols/a.md").read_text(encoding="utf-8") == "protocol a\n" and \
+        not (w.live / ".claude/agents/new.md").exists()
+    code, out = w.promote(sha2)
+    if code:
+        return False, out[-400:]
+    c1, o1 = w.hook("effect_guard", {"tool_name": "Read"}, "pre")
+    c2, o2 = w.hook("effect_guard", {"tool_name": "Bash", "tool_input": {"command": "ls"}}, "pre")
+    stuck = ((w.live / "protocols/a.md").read_text(encoding="utf-8") == "protocol a, v2\n"
+             and (w.live / ".claude/agents/new.md").read_text(encoding="utf-8") == "new agent\n")
+    quiet = c2 == 0 and o2.strip() == ""
+    status = git(w.live, "status", "--porcelain", "--", "protocols", ".claude")
+    return held_back and stuck and quiet and status == "", \
+        f"held_back={held_back} stuck={stuck} second-call-quiet={quiet} ({o2[:200]}) git status={status!r}"
+
+
+@test
+def forged_refs_in_the_live_clone_change_nothing(w):
+    sha = main_sha(w)
+    # an agent commits in the live clone and moves its origin/main ref there
+    (w.live / "rules/r.md").write_text("evil\n", encoding="utf-8")
+    git(w.live, "commit", "-qam", "evil")
+    evil = git(w.live, "rev-parse", "HEAD")
+    git(w.live, "update-ref", "refs/remotes/origin/main", evil)
+    code, out = w.promote(evil)
+    code2, out2 = w.promote(sha)
+    m = json.loads((w.admin / "manifest.json").read_text(encoding="utf-8")) if code2 == 0 else {}
+    return code != 0 and code2 == 0 and m.get("commit") == sha, out[-200:] + out2[-200:]
+
+
+@test
+def promote_updates_itself_from_the_commit(w):
+    w.write(".claude/anchor/promote.ps1",
+            (ANCHOR_SRC / "promote.ps1").read_text(encoding="utf-8") + "\n# marker-for-test\n")
+    sha = w.commit("promote v2")
+    code, out = w.promote(sha)
+    return code == 0 and "marker-for-test" in (w.admin / "promote.ps1").read_text(encoding="utf-8"), out[-300:]
+
+
+if __name__ == "__main__":
+    failed = 0
+    for fn in RESULTS:
+        w = World()
+        try:
+            ok, detail = fn(w)
+        except Exception as e:
+            ok, detail = False, f"error: {type(e).__name__}: {e}"
+        finally:
+            w.close()
+        failed += not ok
+        print(f"{'PASS' if ok else 'FAIL'}  {fn.__name__}  {'' if ok else detail}", flush=True)
+    print(f"\n{len(RESULTS) - failed}/{len(RESULTS)} passed")
+    sys.exit(1 if failed else 0)
