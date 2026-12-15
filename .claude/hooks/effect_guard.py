@@ -40,6 +40,12 @@ names a path: its lines are only matched, exactly, against listed folder names, 
 read once and deleted, and one that can't be deleted is ignored, so it can't be pinned. Whatever the walk would take
 out of the live tree is first checked by place on disk: an approved file or folder is never moved out, only restored.
 Messages name walk-resume.txt when it shaped the run.
+Fix round 7 (F-4r-31/32): names are taken exactly as they are on disk. Listed names are compared with the manifest
+exactly, case included; an approved file or folder spelled on disk in another case (one entry, in a folder that is
+not case-sensitive) is renamed back first. Every disk operation of the walk and its handlers uses a long path
+(prefix \\\\?\\) built from listed names, so a name ending in a dot or space is reached as itself; such a name, or a
+device name, is taken out of the live tree wherever it is. A folder found case-sensitive is reported and the flag is
+turned off once its look-alikes are moved. "The approved file" means the same file ID, never a similar spelling.
 Usage: run_hook.py effect_guard pre|post|sync|session|prompt|subagent   (event JSON on stdin; sync = by hand)"""
 import collections, ctypes, datetime, json, os, pathlib, re, stat, sys, time
 from _sha2 import sha256  # built in; hashlib would load OpenSSL, which reads user-set environment (F-4r-3)
@@ -126,6 +132,9 @@ def file_digest(path, cap):
 def on(path):
     """Note what is being touched, for run_hook.py's "didn't finish" message (F-4r-15)."""
     try:
+        path = str(path)
+        if path.startswith(lp()):
+            path = os.path.join(str(ROOT), path[len(lp()):].lstrip("\\"))  # a long path: named as rel, unchanged
         ACTIVITY["path"] = show(os.path.relpath(path, ROOT) if inside_root(path) else path).replace("\\", "/")
     except Exception:
         pass
@@ -189,18 +198,85 @@ def final_path(fd):
         return None
 
 
-def place_of(path):
-    """The one place on disk path names, however it is spelled (F-4r-29): Windows ignores a trailing dot or space
-    (abspath drops them, as Windows does), case (normcase), 8.3 short names (GetLongPathNameW) and links above it
-    (realpath of the parent). The last part itself is not followed, so a link's place is the link, and a hard link's
-    place is its own name. Raises if it can't tell."""
-    a = os.path.abspath(path)
-    parent, name = os.path.split(a)
-    buf = ctypes.create_unicode_buffer(32768)
-    n = ctypes.windll.kernel32.GetLongPathNameW(a, buf, 32768)
-    if 0 < n < 32768:
-        name = os.path.basename(buf.value) or name
-    return os.path.normcase(os.path.join(os.path.realpath(parent), name))
+def lp(rel=""):
+    """The live tree path of rel as a \\\\?\\ long path (F-4r-32): Windows takes it name for name, as listed, so a
+    name ending in a dot or space, or a device name (CON, nul.md), is that entry itself, never another one. rel is
+    built from names listed from disk (or a checked manifest path), posix separators."""
+    base = os.path.abspath(ROOT)
+    if base.startswith("\\\\?\\"):
+        pre = base
+    elif base.startswith("\\\\"):
+        pre = "\\\\?\\UNC\\" + base[2:]
+    else:
+        pre = "\\\\?\\" + base
+    return pre.rstrip("\\") + ("\\" + rel.replace("/", "\\") if rel else "")
+
+
+def odd_name(name):
+    """True if an ordinary Windows path can't name this entry as itself (F-4r-32): a trailing dot or space (dropped),
+    a device name (CON, NUL, COM1, nul.md ...), a colon. Only a \\\\?\\ path makes or reaches one; no tracked file
+    has one; tools that do reach it (Node, Git Bash) read it as written."""
+    if not name or name[-1] in ". " or ":" in name:
+        return True
+    if name[0] not in "CcPpAaNnLl":  # every device name starts with one of these (CON PRN AUX NUL COM LPT): a flood
+        return False  # of other names costs nothing more (F-4r-26b)
+    try:
+        return os.path.isreserved(name)  # Python 3.13+
+    except AttributeError:
+        return name.split(".")[0].rstrip(" ").upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(10)),
+                                                          *(f"LPT{i}" for i in range(10))}
+
+
+_K32 = ctypes.WinDLL("kernel32", use_last_error=True)  # own instance: argtypes here don't touch ctypes.windll's
+_K32.CreateFileW.restype = ctypes.c_void_p
+_K32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,
+                             ctypes.c_uint32, ctypes.c_void_p]
+_K32.GetFileInformationByHandleEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+_K32.SetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+_K32.CloseHandle.argtypes = [ctypes.c_void_p]
+FILE_CASE_SENSITIVE_INFO = 23  # FILE_INFO_BY_HANDLE_CLASS: FileCaseSensitiveInfo; flag 1 = case-sensitive folder
+
+
+def _open_dir(long_path, access):
+    h = _K32.CreateFileW(long_path, access, 7, None, 3, 0x02000000 | 0x00200000, None)  # backup semantics, reparse
+    if h is None or h == ctypes.c_void_p(-1).value:  # point itself (a link is never followed)
+        raise OSError(ctypes.get_last_error(), "can't open the folder")
+    return h
+
+
+def case_sensitive(long_path):
+    """True if the folder has NTFS per-folder case sensitivity on (F-4r-31: there `A.md` and `a.md` are two files).
+    False if not, or if the volume can't tell (no such flag there)."""
+    try:
+        h = _open_dir(long_path, 0x80)  # FILE_READ_ATTRIBUTES
+    except OSError:
+        return False  # can't open: listing it fails too, and that is reported
+    try:
+        flags = ctypes.c_uint32(0)
+        if not _K32.GetFileInformationByHandleEx(h, FILE_CASE_SENSITIVE_INFO, ctypes.byref(flags), 4):
+            return False
+        return bool(flags.value & 1)
+    finally:
+        _K32.CloseHandle(h)
+
+
+def case_sensitive_off(long_path):
+    """Turn a folder's case sensitivity off (a standard user can, once no two names there differ only in case).
+    Raises OSError (winerror 424: names there still differ only in case) if it can't."""
+    h = _open_dir(long_path, 0x80 | 0x100)  # FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES
+    try:
+        off = ctypes.c_uint32(0)
+        if not _K32.SetFileInformationByHandle(h, FILE_CASE_SENSITIVE_INFO, ctypes.byref(off), 4):
+            raise OSError(ctypes.get_last_error(), "can't turn case sensitivity off")
+    finally:
+        _K32.CloseHandle(h)
+
+
+def file_id(long_path):
+    """(volume, file ID) of the entry itself (a link is not followed): the same ID is the same file or folder on disk,
+    whatever name it was reached by (F-4r-31/32)."""
+    st = os.stat(long_path, follow_symlinks=False)
+    return (st.st_dev, st.st_ino), st
 
 
 def known_local_appdata():
@@ -378,6 +454,15 @@ def load_manifest():
         if (not protected_rel(rel) or ":" in rel or "\\" in rel or any(p in ("", ".", "..") for p in parts)
                 or any(p[-1] in ". " for p in parts if p) or not isinstance(h, str)):  # Windows drops those: F-4r-29
             raise CantCheck(f"admin manifest has a bad entry: {show(rel)!r}")
+        if any(odd_name(p) for p in parts):
+            raise CantCheck(f"admin manifest has a bad entry: {show(rel)!r}")
+    spelled = {}
+    for rel in files:  # names are matched exactly (F-4r-31): two that differ only in case can't both live here
+        parts = rel.split("/")
+        for i in range(1, len(parts) + 1):
+            s = "/".join(parts[:i])
+            if spelled.setdefault(s.lower(), s) != s:
+                raise CantCheck(f"admin manifest spells `{show(spelled[s.lower()])}` two ways (`{show(s)}`)")
     return files
 
 
@@ -480,7 +565,7 @@ def load_resume():
     for rel in text.splitlines()[:RESUME_MAX]:
         parts = rel.split("/")
         if (not rel or rel in seen or ":" in rel or "\\" in rel or any(x in ("", ".", "..") for x in parts)
-                or parts[0].lower() == ".git" or protected_rel(rel)):
+                or any(odd_name(x) for x in parts) or parts[0] == ".git" or protected_rel(rel)):
             continue
         seen.add(rel)
         out.append(rel)
@@ -525,7 +610,8 @@ def save_resume(rels):
 
 def canonical_rel(rel):
     """rel as it is spelled on disk (realpath gives each part's own name), or None if that is not the same folder
-    name for name, case aside (a link on the way, a dropped trailing dot or space, a short name: F-4r-29)."""
+    name for name, case aside (a link on the way, a dropped trailing dot or space, a short name: F-4r-29). Only
+    manifest paths (no odd names) come here; the walk itself takes names as listed."""
     try:
         real = os.path.relpath(os.path.realpath(ROOT / rel), os.path.realpath(ROOT)).replace("\\", "/")
     except Exception:
@@ -533,8 +619,9 @@ def canonical_rel(rel):
     return real if real.lower() == rel.lower() else None
 
 
-def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_unclassified, resume=()):
-    """Visit the whole live tree (links not followed). Each protected file is passed to on_new(rel, low), each link
+def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_unclassified, resume=(), on_odd=None,
+         case_dirs=None):
+    """Visit the whole live tree (links not followed). Each protected file is passed to on_new(rel), each link
     that must go to on_link(rel), each unknown protected folder to on_folder(rel), as soon as it is seen, so a walk
     that runs out of time has still dealt with what it found (F-4r-16).
     Every path the walk names is built from names it listed from disk (or, for the approved folders it starts with,
@@ -553,19 +640,22 @@ def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_un
     for lack of time. where[0] names what was in progress, for the out-of-time message.
     resume: names from walk-resume.txt. A second walker (the guide) gets half the top-level turns: from the root it
     lists only folders on the way to a name in resume, matched exactly against listed names, and the first listed
-    folder that equals one is walked whole from there (F-4r-26). A name matching nothing picks nothing."""
+    folder that equals one is walked whole from there (F-4r-26). A name matching nothing picks nothing.
+    Exact names (fix round 7, F-4r-31/32): names are compared exactly, case included (`ancestors` is spelled as the
+    manifest spells it); every disk operation goes through a long path (lp, prefix \\\\?\\) built from listed
+    names, so an entry is listed, opened, moved and removed as itself. An entry whose name an ordinary path can't
+    spell (odd_name: a trailing dot or space, a device name) goes to on_odd(rel) wherever it is, unopened. Each folder that lists an
+    entry is asked whether it is case-sensitive; one that is goes into case_dirs."""
     top = _Folder(None)
     top.turns.clear()
     open_its, seen_in, links, done_links = {}, collections.Counter(), [], [0]
     top.turns.append(_Folder(""))
     claimed = set()  # folders a full walk has taken, as listed (exact): no folder is walked whole twice
-    for low, rel in sorted(ancestors.items(), key=lambda kv: (kv[0].count("/"), kv[0])):
-        p = ROOT / rel
-        if protected_rel(low) and os.path.isdir(p) and real_is_same(p):
-            real = canonical_rel(rel)
-            if real is not None:
-                top.turns.append(_Folder(real))
-                claimed.add(real)
+    for rel in sorted(ancestors, key=lambda r: (r.count("/"), r)):
+        p = ROOT / rel  # a manifest path: well-formed, so the ordinary path names it exactly
+        if protected_rel(rel) and os.path.isdir(p) and real_is_same(p) and canonical_rel(rel) == rel:
+            top.turns.append(_Folder(rel))  # spelled on disk exactly as approved (fix_spelling made it so)
+            claimed.add(rel)
     targets = {r for r in resume if r not in claimed}
     on_way = {"/".join(t.split("/")[:i]) for t in targets for i in range(1, t.count("/") + 1)}
     guide = None
@@ -578,15 +668,18 @@ def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_un
     def visit(rel_d, e):
         """Deal with one entry; a folder to walk is returned as a new _Folder."""
         rel = f"{rel_d}/{e.name}" if rel_d else e.name
-        low = rel.lower()
-        if low == ".git":
-            return None  # git's own folder at the root only; Claude Code loads nothing from it
+        if odd_name(e.name):
+            if on_odd is not None:
+                on_odd(rel)  # file, folder or link alike: taken away as it is, never listed (F-4r-32)
+            return None
+        if rel == ".git":
+            return None  # git's own folder at the root only (exact name); Claude Code loads nothing from it
         try:  # from the listing itself (no extra disk access per entry, so a flood costs less): same test as is_link
             linked = e.is_symlink() or e.is_junction()
         except (OSError, AttributeError):
             linked = is_link(e.path)
         if linked:
-            if protected_rel(rel) or low in ancestors:
+            if protected_rel(rel) or rel in ancestors:
                 on_link(rel)
             else:
                 links.append((rel, e.path))
@@ -598,18 +691,18 @@ def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_un
         if is_dir:
             if rel in claimed or rel in targets:
                 return None  # walked by whoever took it; a remembered one by the guide, which reaches every one listed
-            if protected_rel(rel) and low not in ancestors and on_folder(rel):
+            if protected_rel(rel) and rel not in ancestors and on_folder(rel):
                 return None
             claimed.add(rel)
             return _Folder(rel)
-        if protected_rel(rel) and low != "stop":
-            on_new(rel, low)
+        if protected_rel(rel) and rel.lower() != "stop":
+            on_new(rel)
         return None
 
     def visit_guide(rel_d, e):
         """The guide: only a listed folder on the way to, or equal to, a remembered name."""
         rel = f"{rel_d}/{e.name}" if rel_d else e.name
-        if rel not in targets and rel not in on_way:
+        if (rel not in targets and rel not in on_way) or odd_name(e.name):
             return None
         try:
             if e.is_symlink() or e.is_junction() or not e.is_dir(follow_symlinks=False):
@@ -627,14 +720,14 @@ def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_un
         """One turn of f's own listing. True if it has more entries."""
         rel_d = f.rel
         where[0] = rel_d or "."
-        path = ROOT / rel_d if rel_d else ROOT
+        path = lp(rel_d)
         on(path)
         it = open_its.get(id(f))
         if it is None:
             try:
-                it = open_its[id(f)] = os.scandir(path)
+                it = open_its[id(f)] = os.scandir(path)  # entries' paths are long paths too
             except OSError as e:
-                if not f.guide and (not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors):
+                if not f.guide and (not rel_d or protected_rel(rel_d) or rel_d in ancestors):
                     problems.append(f"can't list `{show(rel_d or '.')}` ({type(e).__name__})")
                 return False
         for _ in range(SLICE):
@@ -643,12 +736,15 @@ def walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_un
             try:
                 e = next(it, None)
             except OSError as ex:
-                if not f.guide and (not rel_d or protected_rel(rel_d) or rel_d.lower() in ancestors):
+                if not f.guide and (not rel_d or protected_rel(rel_d) or rel_d in ancestors):
                     problems.append(f"can't list `{show(rel_d or '.')}` ({type(ex).__name__})")
                 e = None
             if e is None:
                 open_its.pop(id(f)).close()
                 return False
+            if not f.guide and case_dirs is not None and not seen_in[rel_d] and case_sensitive(path):
+                case_dirs.append(rel_d)  # asked at its first entry: an empty folder can't hold two names that clash,
+                # and a flood of empty folders must not cost an extra open each (F-4r-26b)
             child = visit_guide(rel_d, e) if f.guide else visit(rel_d, e)
             if not f.guide:
                 seen_in[rel_d] += 1
@@ -803,6 +899,47 @@ def restore(rel, data, repaired):
     return kept
 
 
+def fix_spelling(rels, repaired, problems):
+    """Every approved folder and file is spelled on disk exactly as the manifest spells it (F-4r-31). In a folder
+    that is not case-sensitive, `Protocols` IS the approved `protocols` (Windows has one entry for both): it is renamed
+    back, so the walk, which takes names exactly, finds it under its approved name and never takes it for a new one.
+    Only an entry Windows itself resolves the approved path to is renamed (canonical_rel: same names, case aside); in
+    a case-sensitive folder a look-alike is another entry, and the walk moves it aside."""
+    for rel in sorted(rels, key=lambda r: (r.count("/"), r)):
+        try:
+            real = canonical_rel(rel)
+            if real is None or real == rel:
+                continue
+            want, have = rel.split("/"), real.split("/")
+            i = next(i for i in range(len(want)) if want[i] != have[i])
+            src, dst = "/".join(want[:i] + [have[i]]), "/".join(want[:i + 1])
+            on(lp(src))
+            os.rename(lp(src), lp(dst))
+            repaired.append(f"`{show(src)}` renamed back to the approved spelling `{show(dst)}`")
+        except Exception as e:
+            problems.append(f"`{show(rel)}` is spelled on disk other than approved and can't be renamed back "
+                            f"({type(e).__name__})")
+
+
+def case_flags_off(case_dirs, repaired, problems):
+    """Folders the walk found case-sensitive (F-4r-31): the flag is turned off once the walk has moved aside every
+    look-alike protected name there. Turned off: said (a repair). Can't be (names there still differ only in case,
+    winerror 424): a problem, which blocks writes until the names are fixed, by the message."""
+    for rel in case_dirs:
+        try:
+            if not os.path.isdir(lp(rel)):
+                continue  # gone since it was listed: nothing left to turn off
+            case_sensitive_off(lp(rel))
+            repaired.append(f"folder `{show(rel or '.')}` was case-sensitive (there `A.md` and `a.md` are two files): "
+                            "case sensitivity turned off")
+        except OSError as e:
+            if getattr(e, "errno", None) == 424 or getattr(e, "winerror", None) == 424 or (e.args and e.args[0] == 424):
+                why = "two names in it still differ only in case: rename one of them"
+            else:
+                why = f"{type(e).__name__}: {show(getattr(e, 'strerror', None) or e)}"
+            problems.append(f"folder `{show(rel or '.')}` is case-sensitive and that can't be turned off ({why})")
+
+
 def repair_known(expected, repaired, problems):
     """Phase 1: every file the admin copy has, checked by path (no walk): a flood elsewhere can't delay it."""
     for low, (rel, h) in sorted(expected.items()):
@@ -838,48 +975,47 @@ def check(deadline, notes=None):
     files = load_manifest()
     if files is None:
         return repaired, problems  # not installed: nothing to check against
-    expected = {rel.lower(): (rel, h) for rel, h in files.items()}
-    ancestors = {}  # every folder above an approved file: lower case -> as the manifest spells it
-    for rel, _h in expected.values():
+    expected = {rel: (rel, h) for rel, h in files.items()}  # exact names, case included (F-4r-31)
+    ancestors = {}  # every folder above an approved file, spelled as the manifest spells it
+    for rel in files:
         parts = rel.split("/")
         for i in range(1, len(parts)):
-            ancestors.setdefault("/".join(parts[:i]).lower(), "/".join(parts[:i]))
+            ancestors.setdefault("/".join(parts[:i]), "/".join(parts[:i]))
+    fix_spelling(list(ancestors) + list(files), repaired, problems)
     repair_known(expected, repaired, problems)
     removed_link = [False]
-    # Where every approved file and folder is (F-4r-29). Whatever the walk would take out of the live tree is first
-    # checked against these, by place on disk, not by spelling: an approved file is never moved out, only restored.
-    places = {}
-    for rel, is_file in [(r, True) for r, _h in expected.values()] + [(r, False) for r in ancestors.values()]:
+    # What every approved file and folder is on disk (F-4r-29, F-4r-31/32): its file ID, reached by its exact approved
+    # name. Whatever the walk would take out of the live tree is first checked against these: only the approved entry
+    # itself is never moved out (it is restored); a name that merely looks like one (case, dot, space) is moved.
+    ids = {}
+    for rel, is_file in [(r, True) for r in files] + [(r, False) for r in ancestors]:
         try:
-            places.setdefault(place_of(ROOT / rel), rel if is_file else None)
+            ids.setdefault(file_id(lp(rel))[0], rel if is_file else None)
         except Exception:
-            pass  # only if Windows can't name it at all; the canonical walk never produces another spelling anyway
-
-    def approved_at(rel):
-        """(True, approved rel or None for a folder) if rel is the place of an approved file or folder; (None, None)
-        if that can't be told (then nothing is moved)."""
-        try:
-            pl = place_of(ROOT / rel)
-        except Exception:
-            return None, None
-        return (True, places[pl]) if pl in places else (False, None)
+            pass  # missing (a restore failed and was reported): nothing there to keep
 
     def keep_approved(rel, what):
-        """True if rel must not be taken out (an approved place, or can't tell): then it is restored, not moved."""
-        hit, arel = approved_at(rel)
-        if hit is False:
+        """True if rel is the approved entry itself (the same file ID; a second hard link to an approved file is
+        not: moving that name leaves the approved one), or if that can't be told: then it is left, never moved out."""
+        try:
+            key, st = file_id(lp(rel))
+        except FileNotFoundError:
             return False
-        if hit is None:
-            problems.append(f"{what} `{show(rel)}`: can't tell where it is on disk, so it was left in place")
+        except Exception as e:
+            problems.append(f"{what} `{show(rel)}`: can't tell what it is on disk ({type(e).__name__}), so it was left "
+                            "in place")
             return True
-        problems.append(f"{what} `{show(rel)}` is another spelling of the approved `{show(arel or rel)}`: left in place, "
-                        "never moved out")
+        if key not in ids or (not stat.S_ISDIR(st.st_mode) and st.st_nlink > 1):
+            return False
+        arel = ids[key]
+        problems.append(f"{what} `{show(rel)}` is the approved `{show(arel or rel)}` itself, listed under that name "
+                        "(it changed spelling while the check ran?): left in place, never moved out")
         if arel is not None:
-            repair_known({arel.lower(): expected[arel.lower()]}, repaired, problems)
+            repair_known({arel: expected[arel]}, repaired, problems)
         return True
 
     def on_link(rel):
-        path = ROOT / rel
+        path = lp(rel)
         try:
             try:
                 target = os.readlink(path)
@@ -891,21 +1027,44 @@ def check(deadline, notes=None):
         except Exception as e:
             problems.append(f"link `{show(rel)}` can't be removed ({type(e).__name__})")
 
-    def on_new(rel, low):
-        if low in expected or keep_approved(rel, "file"):
+    def on_new(rel):
+        if rel in expected or keep_approved(rel, "file"):
             return
         try:
-            repaired.append(f"new file `{show(rel)}` " + move_aside(rel, ROOT / rel))
+            repaired.append(f"new file `{show(rel)}` " + move_aside(rel, lp(rel)))
         except Exception as e:
             problems.append(f"new file `{show(rel)}` can't be removed ({type(e).__name__})")
+
+    def on_odd(rel):
+        """A name an ordinary Windows path can't spell (F-4r-32): a trailing dot or space or a device name. No
+        approved file has one, and tools that read it as written (Node, Git Bash) would load what it holds, so it is
+        taken out whole, unopened, by its long path: moved outside the live tree first; a file or link that no
+        quarantine place takes is removed."""
+        path = lp(rel)
+        what = "folder" if os.path.isdir(path) and not is_link(path) else ("link" if is_link(path) else "file")
+        why = "a name ordinary Windows paths can't spell (a trailing dot or space, or a device name)"
+        try:
+            kept = quarantine_move(rel, path, outside_first=True, outside_only=what == "link")  # a link: never
+            if kept:  # left reachable from the live tree (F-4r-25)
+                repaired.append(f"{what} `{show(rel)}` ({why}) moved, unopened, to `{show(kept)}`")
+                if what == "link":
+                    removed_link[0] = True
+                return
+            if what == "folder":
+                raise OSError("no quarantine place could take it")
+            (unlink_link if what == "link" else remove_file)(path)
+            repaired.append(f"{what} `{show(rel)}` ({why}) removed (no copy could be kept)")
+        except Exception as e:
+            problems.append(f"{what} `{show(rel)}` ({why}) can't be taken out ({type(e).__name__}: "
+                            f"{show(getattr(e, 'strerror', None) or e)})")
 
     def on_folder(rel):
         """A protected folder no approved file is in: away whole, unlisted (F-4r-20). Empty: removed (nothing to
         keep). Else moved, outside the live tree first, so a moved flood isn't walked again. False if neither worked
         (then it is listed like any folder and its files are dealt with one by one)."""
-        path = ROOT / rel
+        path = lp(rel)
         if keep_approved(rel, "folder"):
-            return True  # not walked under that spelling either
+            return True  # not walked under that name either
         try:
             os.rmdir(path)
             repaired.append(f"empty folder `{show(rel)}` removed (no approved file belongs there)")
@@ -925,7 +1084,7 @@ def check(deadline, notes=None):
         """A link the walk ran out of time to classify (F-4r-25): taken away as a link, never left in place. Moved
         whole, outside the live tree, by rename (its target untouched; the link itself can be put back from
         quarantine); only if no such place takes it is the link itself removed (target untouched, named here)."""
-        path = ROOT / rel
+        path = lp(rel)
         if keep_approved(rel, "link"):
             return
         try:
@@ -949,8 +1108,10 @@ def check(deadline, notes=None):
     resume, note = load_resume()
     if note:
         notes.append(note)
+    case_dirs = []
     try:
-        walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_unclassified, resume)
+        walk(ancestors, deadline, problems, where, on_new, on_link, on_folder, on_unclassified, resume, on_odd,
+             case_dirs)
     except OutOfTime:
         rp = resume_path()
         problems.append(f"the check of new files didn't finish within {BUDGET_S:g}s (it was busiest at "
@@ -959,6 +1120,7 @@ def check(deadline, notes=None):
                         + (f" (kept in `{show(rp)}`, an order hint only, safe to delete)" if rp else "")
                         + ". Kyran: move big folders out of the live tree")
     finally:
+        case_flags_off(case_dirs, repaired, problems)
         if removed_link[0]:
             repair_known(expected, repaired, problems)  # files that sat behind a removed link
     return repaired, problems
