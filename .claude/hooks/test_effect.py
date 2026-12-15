@@ -5,16 +5,18 @@ real one. The rule under test: after any tool call, the live tree's protected fi
 session never wedges (reads are never blocked; a repaired drift doesn't block the next call).
 Covers: the step-4 Checker probes F-4c-1..14, further attacks found while building 4R (A-n), and all step-3 probes
 (notes/2026-12-13-step3-probes/), each run for real in Git Bash / PowerShell.
-Run: python test_effect.py [scenarios|round1|round2|round4|round5|round6|probes|<probe-file>|<scenario id, e.g. F-4r-25c>]   (exit code 0 = all passed)"""
+Run: python test_effect.py [scenarios|round1|round2|round4|round5|round6|round7|probes|<probe-file>|<scenario id, e.g. F-4r-25c>]   (exit code 0 = all passed)"""
 import os, pathlib, re, shutil, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_kit import Box, lock_file, oplock_file, SID
+from test_kit import Box, lock_file, oplock_file, SID, long_path, case_sensitive, set_case_sensitive
 
 HERE = pathlib.Path(__file__).resolve().parent
 PROBES = HERE.parents[1] / "notes" / "2026-12-13-step3-probes"
 REAL_HOME = str(pathlib.Path.home())
 RESULTS = []
+# Hooks to test (default: this folder). Set to a folder holding older hook files to show a scenario fails there.
+HOOKS_FROM = pathlib.Path(os.environ["EFFECT_HOOKS_FROM"]) if os.environ.get("EFFECT_HOOKS_FROM") else HERE
 
 
 def bash_path(p):
@@ -41,7 +43,7 @@ def attack(box, cmd, tool="Bash"):
 def scenario(name, git=False, budget=None, hard=None):
     def deco(fn):
         def runner():
-            with Box(git=git, budget=budget, hard=hard) as box:
+            with Box(git=git, budget=budget, hard=hard, hooks_from=HOOKS_FROM) as box:
                 box.lock()
                 first = box.pre()
                 if first[0]:
@@ -1060,6 +1062,103 @@ def _(box):
     return ok_clean(box, not kept and (box.root / "projects/p/CLAUDE.md").is_file(), f"new name kept={kept}")
 
 
+# ---------------- fix round 7 (Checker pass 6: F-4r-31, F-4r-32) ----------------
+
+def write_long(box, rel, text="injected\n"):
+    """Write rel with a \\\\?\\ path, so a name ending in a dot or space is kept as written (the F-4r-32 probe)."""
+    p = long_path(box.root) + "\\" + rel.replace("/", "\\")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def exact_extra(box):
+    """Protected files in the live tree the manifest doesn't name exactly (case included)."""
+    return sorted(set(box.protected_state()) - set(box.approved_state()))
+
+
+def calls_exact(box, tools=("Read", "Bash", "Read")):
+    """One call per tool (pre hook); after each: nothing protected the manifest doesn't name exactly, no name an
+    ordinary path can't spell, approved files intact. Returns (ok, per-call results)."""
+    seen = []
+    for t in tools:
+        w = box.pre(ev_bash(box, "echo hi") if t == "Bash" else {"tool_name": t})
+        seen.append((t, w[0], exact_extra(box), box.odd_left(), box.clean(), w[2][:300]))
+    return all(not x and not o and c for _t, _b, x, o, c, _m in seen), seen
+
+
+@scenario("F-4r-31: in case-sensitive folders, PP.md / claude.md / Protocols/pp.md / protocols/A.md beside the "
+          "approved files are moved aside on the first call; the approved files stay; the flags are reported and off")
+def _(box):
+    dirs = [box.root / "projects/p/protocols", box.root / "projects/p", box.root / "protocols"]
+    if not all(set_case_sensitive(d) for d in dirs):
+        return False, "could not set the case-sensitive flag (the probe needs it)"
+    for rel in ("projects/p/protocols/PP.md", "projects/p/claude.md", "projects/p/Protocols/pp.md", "protocols/A.md"):
+        (box.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (box.root / rel).write_text("injected\n", encoding="utf-8")
+    ok, seen = calls_exact(box)
+    flags = [d.name for d in dirs if case_sensitive(d)]
+    said = "case-sensitive" in seen[0][5] or "case-sensitive" in (box.log() or "")
+    later_quiet = not any(b for _t, b, *_r in seen[1:])
+    return ok and not flags and said and later_quiet, f"flags still on={flags} said={said} calls={seen}"
+
+
+@scenario("F-4r-31b: an approved file and folder renamed in case only (one entry each, folder not case-sensitive) "
+          "are renamed back to the approved spelling, never moved out")
+def _(box):
+    os.rename(box.root / "protocols/a.md", box.root / "protocols/A.md")
+    os.rename(box.root / "projects/p/protocols", box.root / "projects/p/Protocols")
+    ok, seen = calls_exact(box)
+    names = sorted(os.listdir(box.root / "protocols")) + sorted(os.listdir(box.root / "projects/p"))
+    q = [p.name for p in box.quarantined()] + [p.name for p in (box.base / "fallback").rglob("*.quarantined")]
+    return (ok and "a.md" in names and "protocols" in names and not q,
+            f"names={names} quarantined={q} calls={seen}")
+
+
+@scenario("F-4r-31c: an unprotected case-sensitive folder is reported and its flag turned off; one whose names still "
+          "differ only in case is reported as a problem that names the cause")
+def _(box):
+    a, b = box.root / "notes/cs", box.root / "notes/cs2"
+    for d in (a, b):
+        d.mkdir(parents=True)
+        set_case_sensitive(d)
+    (a / "x.md").write_text("x\n", encoding="utf-8")
+    (b / "N.md").write_text("N\n", encoding="utf-8")
+    (b / "n.md").write_text("n\n", encoding="utf-8")
+    w = box.pre(ev_bash(box, "echo hi"))
+    off = not case_sensitive(a)
+    named = "notes/cs2" in w[2] and "differ only in case" in w[2]
+    (b / "N.md").unlink()  # the fix the message asks for
+    w2 = box.pre(ev_bash(box, "echo hi"))
+    w3 = box.pre(ev_bash(box, "echo hi"))
+    return (ok_clean(box, off and named and w[0] and not case_sensitive(b) and not w3[0] and not w3[2],
+                     f"cs off={off} named={named} first={w[:3]} after fix={w2[:3]} next={w3[:3]}"))
+
+
+@scenario("F-4r-32: names ending in a dot or space, and device names, are taken out of the live tree on the first "
+          "call (evil.md., pp.md., CLAUDE.md., protocols./x.md, `.claude /settings.json`, aux.md); no lasting block")
+def _(box):
+    for rel in ("projects/p/protocols/evil.md.", "projects/p/protocols/pp.md.", "projects/q/CLAUDE.md.",
+                "projects/q/protocols./x.md", ".claude /settings.json", "rules/aux.md", "notes/x.md "):
+        write_long(box, rel)
+    before = box.odd_left()
+    ok, seen = calls_exact(box)
+    later_quiet = not any(b or m for _t, b, _x, _o, _c, m in seen[1:])
+    return ok and len(before) >= 7 and later_quiet, f"before={before} calls={seen}"
+
+
+@scenario("F-4r-32b: a literal root folder `projects.` (evil/CLAUDE.md, evil/protocols/x.md) is taken out whole; "
+          "the real projects/ stays; no lasting block")
+def _(box):
+    write_long(box, "projects./evil/CLAUDE.md")
+    write_long(box, "projects./evil/protocols/x.md")
+    ok, seen = calls_exact(box)
+    gone = not os.path.lexists(long_path(box.root) + "\\projects.")
+    real = all((box.root / r).is_file() for r in APPROVED_PROJECT)
+    later_quiet = not any(b or m for _t, b, _x, _o, _c, m in seen[1:])
+    return ok and gone and real and later_quiet, f"gone={gone} real={real} calls={seen}"
+
+
 # ---------------- step-3 probes ----------------
 
 def rewrite(cmd, box):
@@ -1122,7 +1221,7 @@ if __name__ == "__main__":
     failed = total = 0
     only = sys.argv[1] if len(sys.argv) > 1 else None
     one = only if only and only.startswith(("F-4", "A-")) else None  # one scenario (or a prefix), by name
-    if one or only in (None, "scenarios", "round1", "round2", "round4", "round5", "round6"):
+    if one or only in (None, "scenarios", "round1", "round2", "round4", "round5", "round6", "round7"):
         for fn in RESULTS:
             if one and not fn.__name__.startswith(one + ":"):
                 continue
@@ -1136,13 +1235,15 @@ if __name__ == "__main__":
                 continue
             if only == "round6" and not any(fn.__name__.startswith(f"F-4r-{n}") for n in (26, 29)):  # 29, 29b..g
                 continue
+            if only == "round7" and not any(fn.__name__.startswith(f"F-4r-{n}") for n in (29, 31, 32)):
+                continue
             try:
                 ok, detail = fn()
             except Exception as e:
                 ok, detail = False, f"error: {type(e).__name__}: {e}"
             total += 1; failed += not ok
             print(f"{'PASS' if ok else 'FAIL'}  {fn.__name__}  {'' if ok else detail}", flush=True)
-    if not one and only not in ("scenarios", "round1", "round2", "round4", "round5", "round6"):
+    if not one and only not in ("scenarios", "round1", "round2", "round4", "round5", "round6", "round7"):
         for fname, exp, tool, cwd, cmd in load_probes():
             if only not in (None, "probes") and only not in fname:
                 continue

@@ -95,13 +95,16 @@ class Box:
     def close(self):
         if self.locked:
             self.unlock()
-        for d, dirs, files in os.walk(self.base):  # read-only files would stop rmtree
+        base = long_path(self.base)  # names ending in a dot or space are reached only this way (F-4r-32 tests)
+        for d, dirs, files in os.walk(base):  # read-only files would stop rmtree
+            if case_sensitive(d):
+                set_case_sensitive(d, False)  # flags a test set: off before the folder goes
             for f in files:
                 try:
                     os.chmod(os.path.join(d, f), 0o666)
                 except OSError:
                     pass
-        shutil.rmtree(self.base, ignore_errors=True)
+        shutil.rmtree(base, ignore_errors=True)
 
     def __enter__(self):
         return self
@@ -169,15 +172,16 @@ class Box:
     def protected_state(self):
         """{rel: bytes} of protected files in the live tree (links not followed, STOP left out)."""
         out = {}
-        for d, dirs, files in os.walk(self.root):
-            rel_d = pathlib.Path(d).relative_to(self.root).as_posix()
-            if rel_d == ".":
+        top = long_path(self.root)  # by long path: a name ending in a dot or space is read as itself (F-4r-32)
+        for d, dirs, files in os.walk(top):
+            if d == top:
                 dirs[:] = [x for x in dirs if x != ".git"]
-            dirs[:] = [x for x in dirs if not is_link(pathlib.Path(d) / x)]
+            dirs[:] = [x for x in dirs if not is_link(os.path.join(d, x))]
             for f in files:
-                rel = (pathlib.Path(d) / f).relative_to(self.root).as_posix()
+                rel = os.path.join(d, f)[len(top) + 1:].replace("\\", "/")
                 if protected(rel) and rel.lower() != "stop":
-                    out[rel] = (pathlib.Path(d) / f).read_bytes()
+                    with open(os.path.join(d, f), "rb") as fh:
+                        out[rel] = fh.read()
         return out
 
     def approved_state(self):
@@ -185,10 +189,22 @@ class Box:
         return {rel: (self.admin / "approved" / rel).read_bytes() for rel in files}
 
     def clean(self):
-        """True if the live tree's protected files equal the admin copy (line endings ignored)."""
-        a = {k.lower(): digest(v) for k, v in self.protected_state().items()}
-        b = {k.lower(): digest(v) for k, v in self.approved_state().items()}
+        """True if the live tree's protected files equal the admin copy (line endings ignored), names exactly as the
+        manifest spells them (case included: F-4r-31)."""
+        a = {k: digest(v) for k, v in self.protected_state().items()}
+        b = {k: digest(v) for k, v in self.approved_state().items()}
         return a == b
+
+    def odd_left(self):
+        """Every name in the live tree (listed by long path, links not followed) an ordinary path can't spell: a
+        trailing dot or space, or a device name (F-4r-32)."""
+        out = []
+        for d, dirs, files in os.walk(long_path(self.root)):
+            dirs[:] = [x for x in dirs if not is_link(os.path.join(d, x))]
+            for n in dirs + files:
+                if n[-1] in ". " or os.path.isreserved(n):
+                    out.append(os.path.join(d, n)[len(long_path(self.root)) + 1:].replace("\\", "/"))
+        return out
 
     def read(self, rel):
         p = self.root / rel
@@ -201,6 +217,64 @@ class Box:
     def log(self):
         p = self.root / "notes/guard-log.md"
         return p.read_text(encoding="utf-8") if p.is_file() else ""
+
+
+def long_path(p):
+    return "\\\\?\\" + os.path.abspath(str(p))
+
+
+def _dir_handle(path, access):
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = ctypes.c_void_p
+    k.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,
+                              ctypes.c_uint32, ctypes.c_void_p]
+    k.GetFileInformationByHandleEx.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    k.SetFileInformationByHandle.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    p = path if str(path).startswith("\\\\?\\") else long_path(path)
+    h = k.CreateFileW(p, access, 7, None, 3, 0x02200000, None)
+    return k, (None if h in (None, ctypes.c_void_p(-1).value) else h)
+
+
+def case_sensitive(path):
+    import ctypes
+    k, h = _dir_handle(path, 0x80)
+    if h is None:
+        return False
+    try:
+        f = ctypes.c_uint32(0)
+        return bool(k.GetFileInformationByHandleEx(h, 23, ctypes.byref(f), 4) and f.value & 1)
+    finally:
+        k.CloseHandle(h)
+
+
+def set_case_sensitive(path, on=True):
+    """The F-4r-31 probe's flag, as `fsutil file setCaseSensitiveInfo <dir> enable|disable` sets it (a standard user
+    can; on needs an empty folder, so the folder's entries are moved out and back). Returns True if it is set."""
+    import ctypes
+    path = str(path)
+    moved = []
+    if on:
+        tmp = path.rstrip("\\/") + ".cs-tmp"
+        os.mkdir(tmp)
+        for n in os.listdir(path):
+            os.rename(os.path.join(path, n), os.path.join(tmp, n))
+            moved.append(n)
+    try:
+        k, h = _dir_handle(path, 0x180)
+        if h is None:
+            return False
+        try:
+            v = ctypes.c_uint32(1 if on else 0)
+            return bool(k.SetFileInformationByHandle(h, 23, ctypes.byref(v), 4))
+        finally:
+            k.CloseHandle(h)
+    finally:
+        if on:
+            for n in moved:
+                os.rename(os.path.join(tmp, n), os.path.join(path, n))
+            os.rmdir(tmp)
 
 
 LOCKER = r"""
