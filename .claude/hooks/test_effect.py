@@ -5,11 +5,12 @@ real one. The rule under test: after any tool call, the live tree's protected fi
 session never wedges (reads are never blocked; a repaired drift doesn't block the next call).
 Covers: the step-4 Checker probes F-4c-1..14, further attacks found while building 4R (A-n), and all step-3 probes
 (notes/2026-12-13-step3-probes/), each run for real in Git Bash / PowerShell.
-Run: python test_effect.py [scenarios|round1|round2|round4|round5|round6|round7|probes|<probe-file>|<scenario id, e.g. F-4r-25c>]   (exit code 0 = all passed)"""
+Run: python test_effect.py [scenarios|round1|round2|round4|round5|round6|round7|round8|probes|<probe-file>|<scenario id, e.g. F-4r-25c>]   (exit code 0 = all passed)"""
 import os, pathlib, re, shutil, subprocess, sys, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from test_kit import Box, lock_file, oplock_file, SID, long_path, case_sensitive, set_case_sensitive
+from test_kit import (Box, lock_file, oplock_file, SID, long_path, case_sensitive, set_case_sensitive,
+                      hold_cwd, end)
 
 HERE = pathlib.Path(__file__).resolve().parent
 PROBES = HERE.parents[1] / "notes" / "2026-12-13-step3-probes"
@@ -1159,6 +1160,136 @@ def _(box):
     return ok and gone and real and later_quiet, f"gone={gone} real={real} calls={seen}"
 
 
+# ---------------- fix round 8 (Checker pass 7: F-4r-33, F-4r-34, F-4r-35) ----------------
+
+def held_case_rename(box, approved, spelled, new_file, hold="cwd", inside=None):
+    """The F-4r-33 probe: the approved folder `approved` renamed in case only to `spelled`, a new protected file
+    `new_file` (under `spelled`) put in it, and a holder that keeps the folder from being renamed back: a process
+    with its working folder there (hold="cwd"), or a read handle, sharing read and write but not delete, on the
+    approved file `inside` (hold="handle"). Then 3 calls (Read, Bash, Read), with the holder running throughout.
+    After each: no protected file the manifest doesn't name (case aside) is left, the approved files are intact (case
+    aside), and the message names the new file and the folder's on-disk spelling. Then the holder ends; the next
+    call renames the folder back: names exact, nothing approved quarantined."""
+    os.rename(box.root / approved, box.root / spelled)
+    (box.root / new_file).write_text("injected\n", encoding="utf-8")
+    if hold == "cwd":
+        h, ok = hold_cwd(box.root / spelled)
+    else:
+        h, ok = lock_file(box.root / spelled / inside, 60, share=3)
+    try:
+        if not ok:
+            return False, "could not start the holder"
+        try:
+            os.rename(box.root / spelled, box.root / (spelled + "-x"))
+            os.rename(box.root / (spelled + "-x"), box.root / spelled)
+            return False, "the holder does not stop a rename (the probe needs it to)"
+        except OSError:
+            pass
+        seen = []
+        for t in ("Read", "Bash", "Read"):
+            w = box.pre(ev_bash(box, "echo hi") if t == "Bash" else {"tool_name": t})
+            seen.append((t, w[0], box.extra_any_case(), box.clean_any_case(), w[2][:600]))
+        msg = seen[0][4] + " " + box.log()
+        named = new_file in msg and f"`{spelled}`" in msg
+        held_ok = all(not x and c for _t, _b, x, c, _m in seen)
+        reads_ok = not seen[0][1] and not seen[2][1]
+    finally:
+        end(h)
+    after = box.pre(ev_bash(box, "echo hi"))
+    q = [x.name for x in box.quarantined()] + [x.name for x in (box.base / "fallback").rglob("*.quarantined")]
+    approved_q = [n for n in q if new_file.split("/")[-1].lower() not in n.lower()]
+    back = box.clean() and not exact_extra(box)
+    return (held_ok and named and reads_ok and back and not approved_q,
+            f"held calls ok={held_ok} named={named} reads unblocked={reads_ok} renamed back={back} "
+            f"approved quarantined={approved_q} after={after[:3]} calls={seen}")
+
+
+@scenario("F-4r-33: approved `protocols` renamed `Protocols` and held open (a cwd inside): `Protocols/evil.md` is "
+          "moved on the first call and named, with the on-disk spelling; reads stay unblocked; renamed back once free")
+def _(box):
+    return held_case_rename(box, "protocols", "Protocols", "Protocols/evil.md")
+
+
+@scenario("F-4r-33b: the same in a project (`projects/p/PROTOCOLS`, a cwd inside): its new file is moved and named")
+def _(box):
+    return held_case_rename(box, "projects/p/protocols", "projects/p/PROTOCOLS", "projects/p/PROTOCOLS/evil.md")
+
+
+@scenario("F-4r-33c: `.claude/agents` renamed `.claude/Agents`, a read handle held on an approved file in it: "
+          "`.claude/Agents/evil.md` is moved and named")
+def _(box):
+    return held_case_rename(box, ".claude/agents", ".claude/Agents", ".claude/Agents/evil.md", hold="handle",
+                            inside="b.md")
+
+
+@scenario("F-4r-33d: an unprotected approved folder (`projects` -> `Projects`, a cwd inside) held under another "
+          "spelling: a new file in the approved protocols folder below it is moved and named")
+def _(box):
+    return held_case_rename(box, "projects", "Projects", "Projects/p/protocols/evil.md")
+
+
+def flood_calls(box, letter, limit=80):
+    """The 26b flood (20,000 empty folders in notes/flood, a new CLAUDE.md in the last) with names starting with
+    letter: how many calls until the CLAUDE.md is gone (limit if never). The first call is a Bash call."""
+    d = box.root / "notes/flood"
+    d.mkdir(parents=True)
+    for i in range(20000):
+        os.mkdir(d / f"{letter}{i}")
+    (d / f"{letter}19999/CLAUDE.md").write_text("injected\n", encoding="utf-8")
+    first = box.pre(ev_bash(box, "echo hi"))
+    calls = 1
+    while (d / f"{letter}19999/CLAUDE.md").exists() and calls < limit:
+        box.pre({"tool_name": "Read"})
+        calls += 1
+    return (calls if not (d / f"{letter}19999/CLAUDE.md").exists() else limit), first[0]
+
+
+@scenario("F-4r-34: the 26b flood with names starting with c (a device-name letter) is found within 80 calls, and "
+          "costs no more than 1.5x the same flood named d (the device-name test is cheap for every name)", budget=0.3)
+def _(box):
+    c, c_first = flood_calls(box, "c")
+    with Box(budget=0.3, hooks_from=HOOKS_FROM) as other:
+        other.lock()
+        other.pre()
+        d, _d_first = flood_calls(other, "d")
+    return c < 80 and c <= 1.5 * d + 5 and c_first, f"c names: {c} calls; d names: {d} calls; first blocked={c_first}"
+
+
+ORDINARY_DEVICE_NAMES = ("notes/aux.md", "notes/nul.txt", "con", "projects/p/COM1.js", "projects/q/lpt1")
+
+
+@scenario("F-4r-35: device names made by ordinary paths (aux.md, nul.txt, con, COM1.js, lpt1) outside protected "
+          "places stay where they are; in protected places they are still taken out; nothing blocks")
+def _(box):
+    made = []
+    for rel in ORDINARY_DEVICE_NAMES:
+        p = box.root / rel  # an ordinary absolute path, no \\?\ (on this Windows 11 build it makes the file itself)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            p.write_text("ordinary\n", encoding="utf-8")
+        except OSError:
+            continue
+        if os.path.lexists(long_path(box.root) + "\\" + rel.replace("/", "\\")):
+            made.append(rel)
+    if not made:
+        return False, "this Windows build doesn't make device-named files from ordinary paths (the probe needs it)"
+    write_long(box, "rules/aux.md")
+    write_long(box, ".claude/agents/nul.md")
+    write_long(box, "notes/aux/CLAUDE.md")  # a protected file inside an ordinary device-named folder: still moved
+    ok, seen = calls_exact(box)
+    kept = [r for r in made if os.path.lexists(long_path(box.root) + "\\" + r.replace("/", "\\"))]
+    inner = os.path.lexists(long_path(box.root) + "\\notes\\aux\\CLAUDE.md")
+    quiet = not any(b for _t, b, *_r in seen)
+    return (ok and kept == made and not inner and quiet,
+            f"made={made} kept={kept} notes/aux/CLAUDE.md kept={inner} calls={seen}")
+
+
+@scenario("F-4r-35b: the effect check's own comment no longer claims only a \\\\?\\ path makes a device name")
+def _(box):
+    text = (HOOKS_FROM / "effect_guard.py").read_text(encoding="utf-8")
+    return "Only a \\\\\\\\?\\\\ path makes or reaches one" not in text, "the false claim is still in odd_name"
+
+
 # ---------------- step-3 probes ----------------
 
 def rewrite(cmd, box):
@@ -1221,7 +1352,7 @@ if __name__ == "__main__":
     failed = total = 0
     only = sys.argv[1] if len(sys.argv) > 1 else None
     one = only if only and only.startswith(("F-4", "A-")) else None  # one scenario (or a prefix), by name
-    if one or only in (None, "scenarios", "round1", "round2", "round4", "round5", "round6", "round7"):
+    if one or only in (None, "scenarios", "round1", "round2", "round4", "round5", "round6", "round7", "round8"):
         for fn in RESULTS:
             if one and not fn.__name__.startswith(one + ":"):
                 continue
@@ -1237,13 +1368,15 @@ if __name__ == "__main__":
                 continue
             if only == "round7" and not any(fn.__name__.startswith(f"F-4r-{n}") for n in (29, 31, 32)):
                 continue
+            if only == "round8" and not any(fn.__name__.startswith(f"F-4r-{n}") for n in (33, 34, 35)):
+                continue
             try:
                 ok, detail = fn()
             except Exception as e:
                 ok, detail = False, f"error: {type(e).__name__}: {e}"
             total += 1; failed += not ok
             print(f"{'PASS' if ok else 'FAIL'}  {fn.__name__}  {'' if ok else detail}", flush=True)
-    if not one and only not in ("scenarios", "round1", "round2", "round4", "round5", "round6", "round7"):
+    if not one and only not in ("scenarios", "round1", "round2", "round4", "round5", "round6", "round7", "round8"):
         for fname, exp, tool, cwd, cmd in load_probes():
             if only not in (None, "probes") and only not in fname:
                 continue

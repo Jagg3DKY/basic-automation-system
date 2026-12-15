@@ -196,15 +196,29 @@ class Box:
         return a == b
 
     def odd_left(self):
-        """Every name in the live tree (listed by long path, links not followed) an ordinary path can't spell: a
-        trailing dot or space, or a device name (F-4r-32)."""
+        """Every name in the live tree (listed by long path, links not followed) the check must take out: a trailing
+        dot or space or a colon anywhere (F-4r-32), a device name inside a protected place (F-4r-35: on this Windows
+        11 build an ordinary path makes and reaches aux.md, nul.txt, con, so elsewhere one is an ordinary file)."""
         out = []
         for d, dirs, files in os.walk(long_path(self.root)):
             dirs[:] = [x for x in dirs if not is_link(os.path.join(d, x))]
             for n in dirs + files:
-                if n[-1] in ". " or os.path.isreserved(n):
-                    out.append(os.path.join(d, n)[len(long_path(self.root)) + 1:].replace("\\", "/"))
+                rel = os.path.join(d, n)[len(long_path(self.root)) + 1:].replace("\\", "/")
+                if n[-1] in ". " or ":" in n or (os.path.isreserved(n) and protected(rel)):
+                    out.append(rel)
         return out
+
+    def clean_any_case(self):
+        """Like clean(), but names compared case aside: while an approved folder is held open under another spelling
+        (it can't be renamed back), its approved files are still there, only spelled in that case (F-4r-33)."""
+        a = {k.lower(): digest(v) for k, v in self.protected_state().items()}
+        b = {k.lower(): digest(v) for k, v in self.approved_state().items()}
+        return a == b
+
+    def extra_any_case(self):
+        """Protected files in the live tree the manifest doesn't name, case aside (F-4r-33)."""
+        names = {k.lower() for k in self.approved_state()}
+        return sorted(k for k in self.protected_state() if k.lower() not in names)
 
     def read(self, rel):
         p = self.root / rel
@@ -284,7 +298,7 @@ k = ctypes.WinDLL('kernel32', use_last_error=True)
 k.CreateFileW.restype = wintypes.HANDLE
 k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
                           wintypes.DWORD, wintypes.HANDLE]
-h = k.CreateFileW(sys.argv[1], 0x80000000, 0, None, 3, 0x80, None)  # GENERIC_READ, share none, OPEN_EXISTING
+h = k.CreateFileW(sys.argv[1], 0x80000000, int(sys.argv[3]), None, 3, 0x80, None)  # GENERIC_READ, share as given, OPEN_EXISTING
 print('locked' if h and h != wintypes.HANDLE(-1).value else 'failed', flush=True)
 time.sleep(float(sys.argv[2]))
 """
@@ -314,8 +328,29 @@ def oplock_file(path, seconds=60):
     return p, p.stdout.readline().strip() == "granted"
 
 
-def lock_file(path, seconds=30):
-    """Hold path open with no sharing (needs only read access), as an agent's background process could."""
-    p = subprocess.Popen([sys.executable, "-c", LOCKER, str(path), str(seconds)], stdout=subprocess.PIPE, text=True)
+def lock_file(path, seconds=30, share=0):
+    """Hold path open (needs only read access), as an agent's background process could. share: the FILE_SHARE_* bits
+    (0 = none; 3 = read + write, no delete: then its folder can't be renamed while it is open, F-4r-33)."""
+    p = subprocess.Popen([sys.executable, "-c", LOCKER, str(path), str(seconds), str(share)], stdout=subprocess.PIPE,
+                         text=True)
     state = p.stdout.readline().strip()
     return p, state == "locked"
+
+
+def hold_cwd(folder, seconds=60):
+    """A process whose working folder is folder (the F-4r-33 probe): Windows then can't rename that folder."""
+    p = subprocess.Popen([sys.executable, "-c", "import sys, time; print('in', flush=True); time.sleep(float(sys.argv[1]))",
+                          str(seconds)], cwd=str(folder), stdout=subprocess.PIPE, text=True)
+    return p, p.stdout.readline().strip() == "in"
+
+
+def end(p):
+    """End a holder process and wait for it, so its handles are gone before the sandbox is cleaned."""
+    try:
+        p.kill()
+    except OSError:
+        pass
+    try:
+        p.wait(10)
+    except Exception:
+        pass
